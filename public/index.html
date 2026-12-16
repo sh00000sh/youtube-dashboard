@@ -472,6 +472,8 @@
     @media (max-width:960px){ #sec-cal .split{grid-template-columns:minmax(0,1fr);} #sec-cal .daycard{position:static;max-height:none;} }
     @media (max-width:640px){ #sec-cal .day{min-height:70px;padding:2px 1px 4px;} #sec-cal .blk{font-size:10px;padding:0 3px;} #sec-cal .blk .bt,#sec-cal .blk .ck,#sec-cal .blk .lf{display:none;} #sec-cal .blk .ls{display:inline;}
       dialog.ccsheet{margin:auto auto 0;width:100vw;max-width:100vw;border-radius:16px 16px 0 0;} }
+    #lvTbl .lv-sep{border-right:1px solid var(--line);}
+    #lvTbl thead th{text-align:center;}
 </style>
 </head>
 <body>
@@ -1009,15 +1011,15 @@
       </select>
       <button onclick="loadLiveLinks()" style="background:var(--blue);color:#fff;padding:8px 14px;font-size:13px;border-radius:10px">🔄 새로고침</button>
     </h2>
-    <div class="desc">알림톡 링크 중 <b>라이브</b>로 표시된 것만 모았어요. <b>라이브 날짜</b>는 링크를 만든 날이고, <b>당일</b>은 그날 누른 수, <b>이후</b>는 다음 날부터 다시보기로 누른 수예요. youtube.com/live/… 주소로 만들거나 표시명에 '라이브'가 있으면 자동으로 라이브로 들어와요. <span id="lvAt"></span></div>
+    <div class="desc">알림톡 링크 중 <b>라이브</b>로 표시된 것만 모았어요. <b>라이브 날짜</b>는 링크를 만든 날이고, <b>당일</b>은 그날 누른 수, <b>이후</b>는 다음 날부터 다시보기로 누른 수예요. youtube.com/live/… 주소로 만들거나 표시명에 '라이브'가 있으면 자동으로 라이브로 들어와요. <b>아침·저녁</b>은 표시명에 '아침'/'저녁'을 넣으면 그대로 나뉘고, 없으면 그날 가장 많이 누른 시간(오후 3시 전 = 아침)으로 나눠요. <span id="lvAt"></span></div>
     <div class="cards" id="lvCards"></div>
     <div class="panel" style="margin:16px 0">
-      <div style="font-size:13px;font-weight:600;margin-bottom:6px">라이브 날짜별 클릭 <span style="font-weight:400;color:var(--sub)">진한 막대 = 당일 · 연한 막대 = 이후(다시보기)</span></div>
+      <div style="font-size:13px;font-weight:600;margin-bottom:6px">라이브 날짜별 클릭 <span style="font-weight:400;color:var(--sub)">파랑 = 아침 · 주황 = 저녁 · 진한 막대 = 당일 · 연한 막대 = 이후(다시보기)</span></div>
       <div style="position:relative;height:240px"><canvas id="lvChart"></canvas></div>
     </div>
     <div class="panel">
       <div style="overflow-x:auto"><table id="lvTbl"></table></div>
-      <div class="note">행을 누르면 '알림톡 링크' 탭에서 그 라이브의 시간대별 상세가 열려요. 사람 수는 브라우저 쿠키 기준(같은 사람이 다른 기기로 누르면 따로 셉니다).</div>
+      <div class="note">클릭 숫자를 누르면 '알림톡 링크' 탭에서 그 라이브의 시간대별 상세가 열려요. 사람 수는 브라우저 쿠키 기준(같은 사람이 다른 기기로 누르면 따로 셉니다).</div>
     </div>
     </div>
     <div class="sec" id="sec-cal" style="display:none">
@@ -2852,47 +2854,74 @@
         lvRender();
       }catch(e){ document.getElementById("lvTbl").innerHTML=`<tr><td class="empty">불러오기 실패: ${e.message}</td></tr>`; }
     }
+    // 아침/저녁 구분: 표시명에 '아침'/'저녁'(또는 오전/오후·밤)이 있으면 그대로, 없으면 그날 가장 많이 누른 시간(15시 전=아침)
+    function lvSlot(L,day){
+      const n=L.name||"";
+      if(/아침|오전|모닝/.test(n)) return "am";
+      if(/저녁|오후|밤|이브닝/.test(n)) return "pm";
+      const hr=(L.byDateHour||{})[day]||{}; const hk=Object.keys(hr).sort((a,b)=>hr[b]-hr[a])[0];
+      return hk!==undefined && Number(hk)>=15 ? "pm" : "am";
+    }
     function lvRender(){
       if(!lvData) return;
       const p=document.getElementById("lvPeriod").value;
       let from="0000-00-00";
       if(p!=="all"){ const d=new Date(Date.parse(lvData.today+"T00:00:00+09:00")); d.setDate(d.getDate()-(Number(p)-1)); from=new Date(d.getTime()+9*3600e3).toISOString().slice(0,10); }
       const wd=["일","월","화","수","목","금","토"];
-      const rows=lvData.links.filter(L=>L.kind==="live").map(L=>{
+      const lives=lvData.links.filter(L=>L.kind==="live").map(L=>{
         const day=L.created||L.first||"";
         const same=day?(L.byDate[day]||0):0;
         const hr=day?(L.byDateHour[day]||{}):{};
         const hk=Object.keys(hr).sort((a,b)=>hr[b]-hr[a])[0];
-        return {L, day, same, after:Math.max(0,L.total-same), peak:hk?`${Number(hk)}시 (${hr[hk]})`:"-"};
-      }).filter(r=>r.day&&r.day>=from).sort((a,b)=>a.day<b.day?1:-1);
-      const tot=rows.reduce((a,r)=>a+r.L.total,0), uni=rows.reduce((a,r)=>a+r.L.unique,0), same=rows.reduce((a,r)=>a+r.same,0);
-      const avg=rows.length?Math.round(tot/rows.length):0;
+        return {L, day, slot:lvSlot(L,day), same, after:Math.max(0,L.total-same), peak:hk?`${Number(hk)}시`:""};
+      }).filter(r=>r.day&&r.day>=from);
+      // 날짜별로 아침·저녁 묶기
+      const byDay={};
+      lives.forEach(r=>{ const g=byDay[r.day]||(byDay[r.day]={am:[],pm:[]}); g[r.slot].push(r); });
+      const days=Object.keys(byDay).sort().reverse();
+      const sum=(arr,f)=>arr.reduce((a,r)=>a+f(r),0);
+      const am=lives.filter(r=>r.slot==="am"), pm=lives.filter(r=>r.slot==="pm");
+      const tot=sum(lives,r=>r.L.total), same=sum(lives,r=>r.same);
+      const avg=(a)=>a.length?Math.round(sum(a,r=>r.L.total)/a.length):0;
+      const avgU=(a)=>a.length?Math.round(sum(a,r=>r.L.unique)/a.length):0;
       document.getElementById("lvCards").innerHTML=`
-        <div class="card"><div class="label">라이브 수</div><div class="value">${fmt(rows.length)}</div></div>
-        <div class="card"><div class="label">총 클릭</div><div class="value">${fmt(tot)}</div></div>
-        <div class="card"><div class="label">사람 <span style="font-size:10px">라이브별 중복 제거 합</span></div><div class="value">${fmt(uni)}</div></div>
-        <div class="card"><div class="label">라이브당 평균 클릭</div><div class="value">${fmt(avg)}</div></div>
-        <div class="card"><div class="label">당일 비중</div><div class="value">${tot?Math.round(same/tot*100):0}%</div></div>`;
-      const head=`<thead><tr><th style="text-align:left">라이브 날짜</th><th style="text-align:left">라이브</th><th>총 클릭</th><th>사람</th><th>당일</th><th>이후</th><th>당일 최다 시간</th><th>링크</th></tr></thead>`;
-      const body=rows.length?rows.map(r=>{ return `<tr onclick="lvOpen('${r.L.k}')" style="cursor:pointer">
-          <td style="text-align:left"><b>${r.day.slice(5).replace("-","/")}</b> <span class="muted">(${wd[new Date(r.day+"T00:00:00Z").getUTCDay()]})</span></td>
-          <td style="text-align:left">${r.L.name}<div style="font-size:11px;color:var(--sub)">youtu.be/${r.L.video}</div></td>
-          <td class="strong">${fmt(r.L.total)}</td><td>${fmt(r.L.unique)}</td><td>${fmt(r.same)}</td><td class="muted">${fmt(r.after)}</td><td class="muted">${r.peak}</td>
-          <td><button onclick="event.stopPropagation();vlCopy(this,'${location.origin+r.L.link}')" style="background:var(--chip);color:var(--text);border:1px solid var(--line);padding:4px 9px;border-radius:7px;font-size:11px;cursor:pointer">복사</button></td></tr>`; }).join("")
-        :`<tr><td colspan="8" class="empty">이 기간에 라이브 링크가 없어요. '알림톡 링크' 탭에서 youtube.com/live/… 주소로 만들거나 🔴 라이브를 체크하세요.</td></tr>`;
-      const foot=rows.length>1?`<tfoot><tr><td style="text-align:left" colspan="2"><b>합계</b></td><td class="strong">${fmt(tot)}</td><td>${fmt(uni)}</td><td>${fmt(same)}</td><td class="muted">${fmt(tot-same)}</td><td colspan="2"></td></tr></tfoot>`:"";
+        <div class="card"><div class="label">라이브 수 <span style="font-size:10px">아침 ${am.length} · 저녁 ${pm.length}</span></div><div class="value">${fmt(lives.length)}</div></div>
+        <div class="card"><div class="label">총 클릭 <span style="font-size:10px">당일 ${tot?Math.round(same/tot*100):0}%</span></div><div class="value">${fmt(tot)}</div></div>
+        <div class="card"><div class="label">🌅 아침 라이브당 <span style="font-size:10px">클릭 · 사람</span></div><div class="value">${fmt(avg(am))} <span style="font-size:15px;color:var(--sub)">· ${fmt(avgU(am))}명</span></div></div>
+        <div class="card"><div class="label">🌙 저녁 라이브당 <span style="font-size:10px">클릭 · 사람</span></div><div class="value">${fmt(avg(pm))} <span style="font-size:15px;color:var(--sub)">· ${fmt(avgU(pm))}명</span></div></div>`;
+      const cell=(arr)=>{
+        if(!arr.length) return `<td class="muted">-</td><td class="muted">-</td><td class="muted">-</td><td class="muted lv-sep">-</td>`;
+        const t=sum(arr,r=>r.L.total), u=sum(arr,r=>r.L.unique), sd=sum(arr,r=>r.same);
+        const nm=arr.map(r=>r.L.name).join(", "), pk=arr.map(r=>r.peak).filter(Boolean).join(", ");
+        const k=arr[0].L.k;
+        return `<td class="strong" style="cursor:pointer" title="${nm.replace(/"/g,"")} — 눌러서 시간대별 상세" onclick="lvOpen('${k}')">${fmt(t)}</td><td>${fmt(u)}</td><td>${fmt(sd)}</td><td class="muted lv-sep">${pk||"-"} <button onclick="event.stopPropagation();vlCopy(this,'${location.origin+arr[0].L.link}')" style="background:var(--chip);color:var(--text);border:1px solid var(--line);padding:2px 7px;border-radius:6px;font-size:10.5px;cursor:pointer">복사</button></td>`;
+      };
+      const th=`style="background:var(--chip)"`;
+      const head=`<thead><tr><th rowspan="2" style="text-align:left">라이브 날짜</th><th colspan="4">🌅 아침 라이브</th><th colspan="4">🌙 저녁 라이브</th><th rowspan="2">하루 합계</th></tr>
+        <tr><th>클릭</th><th>사람</th><th>당일</th><th class="lv-sep">최다 시간</th><th>클릭</th><th>사람</th><th>당일</th><th class="lv-sep">최다 시간</th></tr></thead>`;
+      const body=days.length?days.map(d=>{ const g=byDay[d]; return `<tr>
+          <td style="text-align:left"><b>${d.slice(5).replace("-","/")}</b> <span class="muted">(${wd[new Date(d+"T00:00:00Z").getUTCDay()]})</span></td>
+          ${cell(g.am)}${cell(g.pm)}<td class="strong">${fmt(sum(g.am.concat(g.pm),r=>r.L.total))}</td></tr>`; }).join("")
+        :`<tr><td colspan="10" class="empty">이 기간에 라이브 링크가 없어요. '알림톡 링크' 탭에서 youtube.com/live/… 주소로 만들거나 🔴 라이브를 체크하세요.</td></tr>`;
+      const foot=days.length>1?`<tfoot><tr><td style="text-align:left"><b>합계</b></td>
+          <td class="strong">${fmt(sum(am,r=>r.L.total))}</td><td>${fmt(sum(am,r=>r.L.unique))}</td><td>${fmt(sum(am,r=>r.same))}</td><td class="lv-sep"></td>
+          <td class="strong">${fmt(sum(pm,r=>r.L.total))}</td><td>${fmt(sum(pm,r=>r.L.unique))}</td><td>${fmt(sum(pm,r=>r.same))}</td><td class="lv-sep"></td>
+          <td class="strong">${fmt(tot)}</td></tr></tfoot>`:"";
       document.getElementById("lvTbl").innerHTML=head+"<tbody>"+body+"</tbody>"+foot;
       if(lvChart){ lvChart.destroy(); lvChart=null; }
-      const asc=rows.slice().reverse();
+      const asc=days.slice().reverse();
       if(!asc.length) return;
-      const blue=getComputedStyle(document.documentElement).getPropertyValue("--blue").trim();
+      const blue=getComputedStyle(document.documentElement).getPropertyValue("--blue").trim(), org="#f0a020";
+      const v=(slot,f)=>asc.map(d=>sum(byDay[d][slot],f));
       lvChart=new Chart(document.getElementById("lvChart"),{type:"bar",
-        data:{labels:asc.map(r=>r.day.slice(5).replace("-","/")),datasets:[
-          {label:"당일",data:asc.map(r=>r.same),backgroundColor:blue,borderRadius:3,stack:"c"},
-          {label:"이후(다시보기)",data:asc.map(r=>r.after),backgroundColor:blue+"55",borderRadius:3,stack:"c"}]},
-        options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{boxWidth:10,color:"#8b95a1"}},tooltip:{callbacks:{title:(it)=>asc[it[0].dataIndex].day+" · "+asc[it[0].dataIndex].L.name}}},
+        data:{labels:asc.map(d=>d.slice(5).replace("-","/")),datasets:[
+          {label:"🌅 아침 · 당일",data:v("am",r=>r.same),backgroundColor:blue,borderRadius:3,stack:"am"},
+          {label:"🌅 아침 · 이후",data:v("am",r=>r.after),backgroundColor:blue+"55",borderRadius:3,stack:"am"},
+          {label:"🌙 저녁 · 당일",data:v("pm",r=>r.same),backgroundColor:org,borderRadius:3,stack:"pm"},
+          {label:"🌙 저녁 · 이후",data:v("pm",r=>r.after),backgroundColor:org+"55",borderRadius:3,stack:"pm"}]},
+        options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{boxWidth:10,color:"#8b95a1"}}},
           scales:{x:{stacked:true,ticks:{color:"#8b95a1",maxRotation:0,autoSkip:true},grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:{precision:0,color:"#8b95a1"},grid:{color:gridCol()}}},
-          onClick:(ev,els)=>{ if(els.length) lvOpen(asc[els[0].index].L.k); },
+          onClick:(ev,els)=>{ if(!els.length) return; const e=els[0]; const slot=e.datasetIndex<2?"am":"pm"; const g=byDay[asc[e.index]][slot]; if(g.length) lvOpen(g[0].L.k); },
           onHover:(ev,els)=>{ ev.native.target.style.cursor = els.length ? "pointer" : "default"; }}});
     }
     function lvOpen(k){ const L=lvData&&lvData.links.find(x=>x.k===k); vlSel=k; vlDay=L?(L.created||null):null; showSub("sec-vlink"); }
