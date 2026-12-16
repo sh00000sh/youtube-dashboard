@@ -2721,13 +2721,15 @@ app.get("/y/:key", (req, res) => {
 //   - 배포한 키는 바꾸지 말 것 — 이미 발송된 알림톡의 링크가 죽는다
 // ===================================================================
 const VL_TAB = process.env.VIDEO_LINK_TAB || "영상링크로그";
-const VL_CFG_TAB = process.env.VIDEO_LINK_CFG_TAB || "영상링크";   // 링크 목록: 키 · 영상ID · 표시명 · 등록일 · 재생목록ID
+const VL_CFG_TAB = process.env.VIDEO_LINK_CFG_TAB || "영상링크";   // 링크 목록: 키 · 영상ID · 표시명 · 등록일 · 재생목록ID · 구분(라이브)
 const VL_DEFAULT = "osl1=jdV7XdTCytA=Options Story 1편";
 // 링크 목록 = env(기본) + 시트 '영상링크' 탭(대시보드에서 추가한 것). 시트가 우선.
 const VL_LINKS = {};
 //  list(재생목록ID)를 주면 watch?v=…&list=… 로 보낸다 — 영상이 끝나면 재생목록 다음 편으로 이어진다.
 //  (youtu.be 단축 주소는 list 파라미터를 무시하는 앱이 있어 전체 주소를 쓴다)
-function vlAdd(k, vidId, name, created, list) {
+//  kind: "live" = 시황 라이브 링크(대시보드 '라이브 링크' 탭에서 날짜별로 따로 집계).
+//        구분 칸이 비어 있는 옛 행은 표시명에 '라이브'가 있으면 라이브로 본다.
+function vlAdd(k, vidId, name, created, list, kind) {
   k = String(k || "").toLowerCase().trim(); vidId = String(vidId || "").trim();
   list = String(list || "").trim();
   if (!k || !vidId || !/^[a-z0-9_-]{2,30}$/.test(k) || !/^[A-Za-z0-9_-]{11}$/.test(vidId)) return false;
@@ -2736,6 +2738,7 @@ function vlAdd(k, vidId, name, created, list) {
     k, name: (name || "").trim() || vidId, video: vidId, list,
     url: list ? `https://www.youtube.com/watch?v=${vidId}&list=${list}` : `https://youtu.be/${vidId}`,
     created: created || "",
+    kind: String(kind || "").trim() === "live" || (!String(kind || "").trim() && /라이브/.test(name || "")) ? "live" : "",
   };
   return true;
 }
@@ -2747,8 +2750,8 @@ async function loadVideoLinkCfg() {
   if (!GOOGLE_SERVICE_ACCOUNT || !SHEET_ID) return;
   try {
     const sheets = getSheetsClient();
-    const r = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:E` });
-    for (const row of r.data.values || []) vlAdd(row[0], row[1], row[2], row[3] || "", row[4] || "");
+    const r = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:F` });
+    for (const row of r.data.values || []) vlAdd(row[0], row[1], row[2], row[3] || "", row[4] || "", row[5] || "");
   } catch (_) { /* 탭 없음 = env만 사용 */ }
 }
 loadVideoLinkCfg().catch(() => {});
@@ -2773,17 +2776,42 @@ app.post("/api/video-links", async (req, res) => {
     const listRaw = String((req.body || {}).list || "").trim();
     const list = (listRaw.match(/(?:list=)?((?:PL|UU|OL|RD|LL|FL)[A-Za-z0-9_-]{8,})/) || [])[1] || "";
     if (listRaw && !list) return res.status(400).json({ ok: false, error: "재생목록 ID를 확인하세요 (PL… 로 시작)" });
+    // 라이브: 체크했거나, youtube.com/live/… 주소를 붙여넣었거나, 표시명에 '라이브'
+    const kRaw = (req.body || {}).kind;
+    const kind = kRaw === "live" || kRaw === true || /\/live\//.test(String(videoId || "")) || /라이브/.test(nm) ? "live" : "";
     // 시트에 먼저 쓰고(재시작해도 남게), 성공하면 메모리에 반영
     if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
       const sheets = getSheetsClient();
-      await ensureTab(sheets, VL_CFG_TAB, ["링크키", "영상ID", "표시명", "등록일", "재생목록ID"]);
+      await ensureTab(sheets, VL_CFG_TAB, ["링크키", "영상ID", "표시명", "등록일", "재생목록ID", "구분"]);
       await sheets.spreadsheets.values.append({
-        spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A:E`, valueInputOption: "RAW",
-        requestBody: { values: [[key, vidId[0], nm, created, list]] },
+        spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A:F`, valueInputOption: "RAW",
+        requestBody: { values: [[key, vidId[0], nm, created, list, kind || "일반"]] },
       });
     }
-    if (!vlAdd(key, vidId[0], nm, created, list)) return res.status(400).json({ ok: false, error: "값이 올바르지 않습니다." });
+    if (!vlAdd(key, vidId[0], nm, created, list, kind || "일반")) return res.status(400).json({ ok: false, error: "값이 올바르지 않습니다." });
     res.json({ ok: true, link: VL_LINKS[key] });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// 라이브 여부 바꾸기 (관리자) — 잘못 분류된 링크 고칠 때. 시트 '영상링크' F열에 기록
+app.post("/api/video-links/kind", async (req, res) => {
+  try {
+    const { pw } = req.body || {};
+    if (!checkPw(pw) && !checkVisitsPw(pw)) return res.status(401).json({ ok: false, error: "비밀번호가 올바르지 않습니다." });
+    const key = String((req.body || {}).key || "").toLowerCase().trim();
+    const L = VL_LINKS[key];
+    if (!L) return res.status(404).json({ ok: false, error: "없는 링크입니다." });
+    const kind = (req.body || {}).kind === "live" ? "live" : "";
+    if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
+      const sheets = getSheetsClient();
+      let rows = [];
+      try { rows = (await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:A` })).data.values || []; } catch (_) {}
+      const i = rows.findIndex((r) => String(r[0] || "").toLowerCase().trim() === key);
+      if (i < 0) return res.status(400).json({ ok: false, error: "환경변수로 등록된 링크는 여기서 바꿀 수 없어요." });
+      await sheets.spreadsheets.values.update({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!F${i + 2}`, valueInputOption: "RAW", requestBody: { values: [[kind || "일반"]] } });
+    }
+    L.kind = kind;
+    res.json({ ok: true, key, kind });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
@@ -2897,7 +2925,7 @@ app.get("/api/video-links", async (req, res) => {
 
     const links = {};
     const keys = vlKeys();
-    keys.forEach((k) => { links[k] = { k, name: VL_LINKS[k].name, video: VL_LINKS[k].video, list: VL_LINKS[k].list || "", url: VL_LINKS[k].url, link: `/v/${k}`, created: VL_LINKS[k].created || "",
+    keys.forEach((k) => { links[k] = { k, name: VL_LINKS[k].name, video: VL_LINKS[k].video, list: VL_LINKS[k].list || "", url: VL_LINKS[k].url, link: `/v/${k}`, created: VL_LINKS[k].created || "", kind: VL_LINKS[k].kind || "",
       total: 0, unique: 0, today: 0, yday: 0, first: "", last: "", byDate: {}, byHour: {}, byDateHour: {}, _v: new Set(), _anon: 0 }; });
     for (const v of all) {
       const L = links[v.key]; if (!L) continue;

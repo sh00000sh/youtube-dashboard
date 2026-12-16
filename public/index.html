@@ -984,6 +984,7 @@
         <input id="vlAddId" placeholder="또는 영상 URL / ID" style="width:220px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px">
         <input id="vlAddName" placeholder="표시명 (예: Options Story 1편)" style="flex:1;min-width:200px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px">
         <input id="vlAddList" placeholder="재생목록 ID(선택) PL…" title="넣으면 영상이 끝나고 재생목록 다음 편으로 이어집니다" style="width:190px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px">
+        <label style="display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer" title="시황 라이브면 체크 — '라이브 링크' 탭에 날짜별로 모여요. youtube.com/live/ 주소는 자동 체크"><input type="checkbox" id="vlAddLive"> 🔴 라이브</label>
         <input id="vlAddKey" placeholder="키(선택) 예: osl2" style="width:130px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px">
         <button onclick="vlCreate()" style="background:var(--blue);color:#fff;padding:9px 16px;border-radius:9px;font-size:13px">만들기</button>
         <span id="vlAddSt" style="font-size:12.5px;color:var(--sub)"></span>
@@ -995,6 +996,29 @@
       <div class="note">행을 누르면 아래에 그 영상의 상세가 나와요. 순클릭은 브라우저 쿠키 기준(같은 사람이 다른 기기로 누르면 따로 셉니다).</div>
     </div>
     <div id="vlDetail"></div>
+    </div>
+
+    <div class="sec" id="sec-vlive" style="display:none">
+    <!-- 시황 라이브 링크만 따로: 라이브 날짜별 클릭. 데이터: /api/video-links (kind=live) -->
+    <h2>🔴 라이브 링크 클릭 <span class="kpi-badge">시황 라이브 · 라이브 날짜별 · 한국시간</span>
+      <select id="lvPeriod" style="margin-left:auto" onchange="lvRender()">
+        <option value="7">최근 7일</option>
+        <option value="30" selected>최근 30일</option>
+        <option value="90">최근 90일</option>
+        <option value="all">전체</option>
+      </select>
+      <button onclick="loadLiveLinks()" style="background:var(--blue);color:#fff;padding:8px 14px;font-size:13px;border-radius:10px">🔄 새로고침</button>
+    </h2>
+    <div class="desc">알림톡 링크 중 <b>라이브</b>로 표시된 것만 모았어요. <b>라이브 날짜</b>는 링크를 만든 날이고, <b>당일</b>은 그날 누른 수, <b>이후</b>는 다음 날부터 다시보기로 누른 수예요. youtube.com/live/… 주소로 만들거나 표시명에 '라이브'가 있으면 자동으로 라이브로 들어와요. <span id="lvAt"></span></div>
+    <div class="cards" id="lvCards"></div>
+    <div class="panel" style="margin:16px 0">
+      <div style="font-size:13px;font-weight:600;margin-bottom:6px">라이브 날짜별 클릭 <span style="font-weight:400;color:var(--sub)">진한 막대 = 당일 · 연한 막대 = 이후(다시보기)</span></div>
+      <div style="position:relative;height:240px"><canvas id="lvChart"></canvas></div>
+    </div>
+    <div class="panel">
+      <div style="overflow-x:auto"><table id="lvTbl"></table></div>
+      <div class="note">행을 누르면 '알림톡 링크' 탭에서 그 라이브의 시간대별 상세가 열려요. 사람 수는 브라우저 쿠키 기준(같은 사람이 다른 기기로 누르면 따로 셉니다).</div>
+    </div>
     </div>
     <div class="sec" id="sec-cal" style="display:none">
     <h2>📅 콘텐츠 캘린더 <span class="kpi-badge">미주옵·회사 인스타 + 유튜브</span></h2>
@@ -2620,6 +2644,7 @@
         {id:"sec-vtable",  label:"영상 상세",       secs:["sec-vtable"],  draw:()=>renderVideos()},
         {id:"sec-vd",      label:"게시 후 성과",    secs:["sec-vd"],      draw:()=>{ if(vd.id)drawVd(); }},
         {id:"sec-vlink",   label:"알림톡 링크",     secs:["sec-vlink"],   draw:()=>loadVideoLinks()},
+        {id:"sec-vlive",   label:"라이브 링크",     secs:["sec-vlive"],   draw:()=>loadLiveLinks()},
         {id:"sec-scatter", label:"CTR×평균조회율",  secs:["sec-scatter"], draw:()=>drawScatter()},
         {id:"sec-upload",  label:"업로드 성과",     secs:["sec-upload"],  draw:()=>{drawWeekday();drawHeat();}},
         {id:"sec-dchart",  label:"일일 그래프",     secs:["sec-dchart"],  draw:()=>drawChart()},
@@ -2708,7 +2733,7 @@
       const L=vlData.links;
       const head=`<thead><tr><th style="text-align:left">영상</th><th>링크</th><th>총 클릭</th><th>순클릭</th><th>오늘</th><th>어제</th><th>첫 클릭</th><th>마지막</th><th>등록</th></tr></thead>`;
       const body=L.length?L.map(x=>`<tr onclick="vlSel='${x.k}';vlRenderTable();vlRenderDetail()" style="cursor:pointer;${x.k===vlSel?'background:var(--blue-soft)':''}">
-          <td style="text-align:left"><b>${x.name}</b><div style="font-size:11px;color:var(--sub)">youtu.be/${x.video}${x.list?' · 재생목록 ▶':''}</div></td>
+          <td style="text-align:left">${x.kind==="live"?'<span style="font-size:10.5px;font-weight:700;color:#e5484d;margin-right:4px">🔴 라이브</span>':''}<b>${x.name}</b><div style="font-size:11px;color:var(--sub)">youtu.be/${x.video}${x.list?' · 재생목록 ▶':''}${ADMIN?` · <a href="#" onclick="event.preventDefault();event.stopPropagation();vlSetKind('${x.k}','${x.kind==="live"?"":"live"}')" style="color:var(--blue)">${x.kind==="live"?"라이브 해제":"라이브로 표시"}</a>`:''}</div></td>
           <td><code style="font-size:12px">/v/${x.k}</code> <button onclick="event.stopPropagation();vlCopy(this,'${location.origin+x.link}')" style="background:var(--chip);color:var(--text);border:1px solid var(--line);padding:4px 9px;border-radius:7px;font-size:11px;cursor:pointer">복사</button></td>
           <td class="strong">${fmt(x.total)}</td><td>${fmt(x.unique)}</td><td>${fmt(x.today)}</td><td class="muted">${fmt(x.yday)}</td>
           <td class="muted">${x.first||"-"}</td><td class="muted">${x.last||"-"}</td><td class="muted">${x.created||"env"}</td></tr>`).join("")
@@ -2808,6 +2833,70 @@
         vlLock(); await loadVideoLinks();
       }catch(e){ alert("❌ "+e.message); }
     }
+    async function vlSetKind(key,kind){
+      try{
+        const r=await fetch("/api/video-links/kind",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw:ADMIN_PW,key,kind})}).then(r=>r.json());
+        if(!r.ok){ alert("❌ "+(r.error||"실패")); return; }
+        await loadVideoLinks();
+      }catch(e){ alert("❌ "+e.message); }
+    }
+
+    // ===== 라이브 링크 (시황 라이브만, 라이브 날짜별) =====
+    let lvData=null, lvChart=null;
+    async function loadLiveLinks(){
+      try{
+        const j=await (await fetch("/api/video-links")).json();   // 기간 필터는 라이브 날짜 기준으로 화면에서
+        if(!j.ok) throw new Error(j.error||"실패");
+        lvData=j;
+        document.getElementById("lvAt").textContent="· "+new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"})+" 기준";
+        lvRender();
+      }catch(e){ document.getElementById("lvTbl").innerHTML=`<tr><td class="empty">불러오기 실패: ${e.message}</td></tr>`; }
+    }
+    function lvRender(){
+      if(!lvData) return;
+      const p=document.getElementById("lvPeriod").value;
+      let from="0000-00-00";
+      if(p!=="all"){ const d=new Date(Date.parse(lvData.today+"T00:00:00+09:00")); d.setDate(d.getDate()-(Number(p)-1)); from=new Date(d.getTime()+9*3600e3).toISOString().slice(0,10); }
+      const wd=["일","월","화","수","목","금","토"];
+      const rows=lvData.links.filter(L=>L.kind==="live").map(L=>{
+        const day=L.created||L.first||"";
+        const same=day?(L.byDate[day]||0):0;
+        const hr=day?(L.byDateHour[day]||{}):{};
+        const hk=Object.keys(hr).sort((a,b)=>hr[b]-hr[a])[0];
+        return {L, day, same, after:Math.max(0,L.total-same), peak:hk?`${Number(hk)}시 (${hr[hk]})`:"-"};
+      }).filter(r=>r.day&&r.day>=from).sort((a,b)=>a.day<b.day?1:-1);
+      const tot=rows.reduce((a,r)=>a+r.L.total,0), uni=rows.reduce((a,r)=>a+r.L.unique,0), same=rows.reduce((a,r)=>a+r.same,0);
+      const avg=rows.length?Math.round(tot/rows.length):0;
+      document.getElementById("lvCards").innerHTML=`
+        <div class="card"><div class="label">라이브 수</div><div class="value">${fmt(rows.length)}</div></div>
+        <div class="card"><div class="label">총 클릭</div><div class="value">${fmt(tot)}</div></div>
+        <div class="card"><div class="label">사람 <span style="font-size:10px">라이브별 중복 제거 합</span></div><div class="value">${fmt(uni)}</div></div>
+        <div class="card"><div class="label">라이브당 평균 클릭</div><div class="value">${fmt(avg)}</div></div>
+        <div class="card"><div class="label">당일 비중</div><div class="value">${tot?Math.round(same/tot*100):0}%</div></div>`;
+      const head=`<thead><tr><th style="text-align:left">라이브 날짜</th><th style="text-align:left">라이브</th><th>총 클릭</th><th>사람</th><th>당일</th><th>이후</th><th>당일 최다 시간</th><th>링크</th></tr></thead>`;
+      const body=rows.length?rows.map(r=>{ return `<tr onclick="lvOpen('${r.L.k}')" style="cursor:pointer">
+          <td style="text-align:left"><b>${r.day.slice(5).replace("-","/")}</b> <span class="muted">(${wd[new Date(r.day+"T00:00:00Z").getUTCDay()]})</span></td>
+          <td style="text-align:left">${r.L.name}<div style="font-size:11px;color:var(--sub)">youtu.be/${r.L.video}</div></td>
+          <td class="strong">${fmt(r.L.total)}</td><td>${fmt(r.L.unique)}</td><td>${fmt(r.same)}</td><td class="muted">${fmt(r.after)}</td><td class="muted">${r.peak}</td>
+          <td><button onclick="event.stopPropagation();vlCopy(this,'${location.origin+r.L.link}')" style="background:var(--chip);color:var(--text);border:1px solid var(--line);padding:4px 9px;border-radius:7px;font-size:11px;cursor:pointer">복사</button></td></tr>`; }).join("")
+        :`<tr><td colspan="8" class="empty">이 기간에 라이브 링크가 없어요. '알림톡 링크' 탭에서 youtube.com/live/… 주소로 만들거나 🔴 라이브를 체크하세요.</td></tr>`;
+      const foot=rows.length>1?`<tfoot><tr><td style="text-align:left" colspan="2"><b>합계</b></td><td class="strong">${fmt(tot)}</td><td>${fmt(uni)}</td><td>${fmt(same)}</td><td class="muted">${fmt(tot-same)}</td><td colspan="2"></td></tr></tfoot>`:"";
+      document.getElementById("lvTbl").innerHTML=head+"<tbody>"+body+"</tbody>"+foot;
+      if(lvChart){ lvChart.destroy(); lvChart=null; }
+      const asc=rows.slice().reverse();
+      if(!asc.length) return;
+      const blue=getComputedStyle(document.documentElement).getPropertyValue("--blue").trim();
+      lvChart=new Chart(document.getElementById("lvChart"),{type:"bar",
+        data:{labels:asc.map(r=>r.day.slice(5).replace("-","/")),datasets:[
+          {label:"당일",data:asc.map(r=>r.same),backgroundColor:blue,borderRadius:3,stack:"c"},
+          {label:"이후(다시보기)",data:asc.map(r=>r.after),backgroundColor:blue+"55",borderRadius:3,stack:"c"}]},
+        options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{boxWidth:10,color:"#8b95a1"}},tooltip:{callbacks:{title:(it)=>asc[it[0].dataIndex].day+" · "+asc[it[0].dataIndex].L.name}}},
+          scales:{x:{stacked:true,ticks:{color:"#8b95a1",maxRotation:0,autoSkip:true},grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:{precision:0,color:"#8b95a1"},grid:{color:gridCol()}}},
+          onClick:(ev,els)=>{ if(els.length) lvOpen(asc[els[0].index].L.k); },
+          onHover:(ev,els)=>{ ev.native.target.style.cursor = els.length ? "pointer" : "default"; }}});
+    }
+    function lvOpen(k){ const L=lvData&&lvData.links.find(x=>x.k===k); vlSel=k; vlDay=L?(L.created||null):null; showSub("sec-vlink"); }
+
     function vlCopy(btn,url){
       const ok=()=>{ const t=btn.textContent; btn.textContent="복사됨"; setTimeout(()=>btn.textContent=t,1200); };
       if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(ok).catch(()=>prompt("복사:",url));
@@ -2832,11 +2921,11 @@
       st.textContent="만드는 중…";
       try{
         const r=await fetch("/api/video-links",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({pw:ADMIN_PW,videoId:g("vlAddId"),name:g("vlAddName"),key:g("vlAddKey"),list:g("vlAddList")})}).then(r=>r.json());
+          body:JSON.stringify({pw:ADMIN_PW,videoId:g("vlAddId"),name:g("vlAddName"),key:g("vlAddKey"),list:g("vlAddList"),kind:document.getElementById("vlAddLive").checked?"live":""})}).then(r=>r.json());
         if(!r.ok){ st.textContent="❌ "+(r.error||"실패"); return; }
         st.textContent="✅ 만들어짐: "+location.origin+"/v/"+r.link.k;
         ["vlAddId","vlAddName","vlAddKey","vlAddList"].forEach(id=>document.getElementById(id).value="");
-        document.getElementById("vlAddSel").value="";
+        document.getElementById("vlAddSel").value=""; document.getElementById("vlAddLive").checked=false;
         vlSel=r.link.k; await loadVideoLinks();
       }catch(e){ st.textContent="❌ "+e.message; }
     }
