@@ -61,6 +61,9 @@
         .vlrow input { padding:8px 10px; border:1px solid #e5e7eb; border-radius:8px; font-size:13px; font-family:inherit; }
         .linkrow .lname.wide { width:auto; flex:1; min-width:120px; }
         .linkrow .plist { font-weight:400; color:#6b7280; font-size:11.5px; }
+        .linkrow .vlstat { flex-shrink:0; font-size:11.5px; color:#4b5563; white-space:nowrap; }
+        .linkrow .vlstat b { color:#191f28; font-size:13px; }
+        @media (max-width:640px){ .linkrow.vl { flex-wrap:wrap; } .linkrow.vl .vlstat { width:100%; order:3; } }
         .linkrow { display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid #f0f1f3; }
         .linkrow:last-child { border-bottom:none; }
         .linkrow .lname { width:96px; font-size:13px; font-weight:600; flex-shrink:0; }
@@ -149,7 +152,7 @@
         </div>
 
         <div class="panel" style="margin-top:16px">
-            <h2>🎬 영상 링크 <span class="muted">— 알림톡·문자로 보낼 링크. 누른 수는 유튜브 대시보드에서 봅니다</span></h2>
+            <h2>🎬 영상 링크 <span class="muted">— 알림톡·문자로 보낼 링크. 카톡에서 누르면 유튜브 앱으로 바로 열려요 · 누른 수는 한국시간 기준</span></h2>
             <div class="vlrow">
                 <input id="vlId" placeholder="유튜브 주소 또는 영상ID" style="flex:2;min-width:180px">
                 <input id="vlName" placeholder="표시명 (예: 콜옵션 가격 3가지)" style="flex:2;min-width:160px">
@@ -434,6 +437,7 @@
                 };
             });
         }
+        function esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
         function loadVideoLinks(){
             fetch("/api/video-links").then(function(r){ return r.json(); }).then(function(j){
                 if(!j || !j.ok) return;
@@ -441,8 +445,10 @@
                 if(!j.links.length){ el.innerHTML = '<div class="muted" style="font-size:12.5px;padding:6px 0">아직 만든 영상 링크가 없어요.</div>'; return; }
                 el.innerHTML = j.links.map(function(L){
                     var url = location.origin + L.link;
-                    return '<div class="linkrow"><span class="lname wide"><span class="dot" style="background:#ef4444"></span>'+L.name+
-                        (L.list ? ' <span class="plist">· 재생목록으로 이어짐</span>' : '')+'</span>'+
+                    var stat = '<span class="vlstat" title="총 누른 수 · 중복 뺀 사람 수 · 오늘 · 어제 (한국시간)">누른 수 <b>'+(L.total||0)+'</b> · 사람 '+(L.unique||0)+' · 오늘 '+(L.today||0)+' · 어제 '+(L.yday||0)+'</span>';
+                    return '<div class="linkrow vl"><span class="lname wide"><span class="dot" style="background:#ef4444"></span>'+esc(L.name)+
+                        (L.created ? ' <span class="plist">· '+L.created.slice(5).replace("-","/")+' 등록</span>' : '')+
+                        (L.list ? ' <span class="plist">· 재생목록으로 이어짐</span>' : '')+'</span>'+stat+
                         '<input class="lurl" readonly value="'+url+'" onclick="this.select()">'+
                         '<button class="copy" type="button" data-url="'+url+'">복사</button></div>';
                 }).join("");
@@ -450,6 +456,7 @@
             }).catch(function(){});
         }
         loadVideoLinks();
+        setInterval(loadVideoLinks, 60*1000);   // 누른 수 1분마다 갱신
         document.getElementById("vlAdd").onclick = function(){
             var g = function(id){ return document.getElementById(id).value.trim(); };
             var msg = document.getElementById("vlMsg");
