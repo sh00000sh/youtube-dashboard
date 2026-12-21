@@ -72,6 +72,13 @@
         .linkrow .copy { padding:7px 13px; border:1px solid #d7dae0; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; }
         .linkrow .copy:hover { background:#f1f3f5; }
         .linkrow .copy.ok { background:#22a06b; color:#fff; border-color:#22a06b; }
+        .linkrow .edit { padding:7px 11px; border:1px solid #d7dae0; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; color:#3182f6; }
+        .linkrow .edit:hover { background:#eef4ff; }
+        .vledit { display:flex; gap:6px; flex-wrap:wrap; align-items:center; padding:8px 10px 10px; margin:-2px 0 4px; background:#f7f9fc; border:1px solid #e5e9f0; border-radius:10px; }
+        .vledit input { padding:7px 9px; border:1px solid #e5e7eb; border-radius:8px; font-size:12.5px; font-family:inherit; background:#fff; }
+        .vledit button { padding:7px 12px; border-radius:8px; font-size:12px; cursor:pointer; font-family:inherit; border:1px solid #d7dae0; background:#fff; }
+        .vledit button.save { background:#3182f6; color:#fff; border-color:#3182f6; }
+        .vledit .now { width:100%; font-size:11.5px; color:#6b7280; }
         @media (max-width:560px){ .linkrow{ flex-wrap:wrap; } .linkrow .lname{ width:auto; } .linkrow input.lurl{ order:3; flex-basis:100%; } }
 
         /* ===== 상단 모드 전환 ===== */
@@ -152,7 +159,7 @@
         </div>
 
         <div class="panel" style="margin-top:16px">
-            <h2>🎬 영상 링크 <span class="muted">— 알림톡·문자로 보낼 링크. 카톡에서 누르면 유튜브 앱으로 바로 열려요 · 누른 수는 한국시간 기준</span></h2>
+            <h2>🎬 영상 링크 <span class="muted">— 알림톡·문자로 보낼 링크. 카톡에서 누르면 유튜브 앱으로 바로 열려요 · 누른 수는 한국시간 기준 · 만든 링크의 연결 영상은 '영상 바꾸기'로 바꿀 수 있어요</span></h2>
             <div class="vlrow">
                 <input id="vlId" placeholder="유튜브 주소 또는 영상ID" style="flex:2;min-width:180px">
                 <input id="vlName" placeholder="표시명 (예: 콜옵션 가격 3가지)" style="flex:2;min-width:160px">
@@ -438,7 +445,46 @@
             });
         }
         function esc(t){ return String(t==null?'':t).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-        function loadVideoLinks(){
+        var vlOpen = "";   // 지금 열어 둔 '영상 바꾸기' 칸의 키 (열려 있는 동안은 1분 갱신을 건너뜀)
+        function vlEditBind(){
+            var box = document.getElementById("vlList2");
+            box.querySelectorAll(".edit").forEach(function(btn){
+                btn.onclick = function(){
+                    var k = btn.dataset.k, el = document.getElementById("vle_"+k);
+                    var open = el.style.display === "none";
+                    box.querySelectorAll(".vledit").forEach(function(x){ x.style.display = "none"; });
+                    el.style.display = open ? "flex" : "none";
+                    vlOpen = open ? k : "";
+                    if(open) el.querySelector(".ev").focus();
+                };
+            });
+            box.querySelectorAll(".vledit .cancel").forEach(function(btn){
+                btn.onclick = function(){ document.getElementById("vle_"+btn.dataset.k).style.display = "none"; vlOpen = ""; };
+            });
+            box.querySelectorAll(".vledit .save").forEach(function(btn){
+                btn.onclick = function(){
+                    var k = btn.dataset.k, el = document.getElementById("vle_"+k), m = el.querySelector(".emsg");
+                    var pw = document.getElementById("pw").value;
+                    var v = el.querySelector(".ev").value.trim();
+                    if(!pw){ m.textContent = "❌ 위에 관리자 비밀번호를 먼저 입력하세요."; return; }
+                    if(!v){ m.textContent = "❌ 새 영상 주소나 영상ID를 넣어주세요."; return; }
+                    m.textContent = "바꾸는 중…"; btn.disabled = true;
+                    fetch("/api/video-links/update", { method:"POST", headers:{"Content-Type":"application/json"},
+                        body: JSON.stringify({ pw: pw, key: k, videoId: v, name: el.querySelector(".en").value.trim(), list: el.querySelector(".el").value.trim() }) })
+                        .then(function(r){ return r.json(); })
+                        .then(function(j){
+                            btn.disabled = false;
+                            if(!j.ok){ m.textContent = "❌ " + (j.error || "실패"); return; }
+                            vlOpen = "";
+                            document.getElementById("vlMsg").textContent = "✅ /v/" + k + " 링크가 이제 youtu.be/" + j.link.video + " 로 열려요" + (j.prev && j.prev !== j.link.video ? " (전: " + j.prev + ")" : "");
+                            loadVideoLinks(true);
+                        })
+                        .catch(function(e){ btn.disabled = false; m.textContent = "❌ " + e.message; });
+                };
+            });
+        }
+        function loadVideoLinks(force){
+            if(vlOpen && !force) return;
             fetch("/api/video-links").then(function(r){ return r.json(); }).then(function(j){
                 if(!j || !j.ok) return;
                 var el = document.getElementById("vlList2");
@@ -450,9 +496,19 @@
                         (L.created ? ' <span class="plist">· '+L.created.slice(5).replace("-","/")+' 등록</span>' : '')+
                         (L.list ? ' <span class="plist">· 재생목록으로 이어짐</span>' : '')+'</span>'+stat+
                         '<input class="lurl" readonly value="'+url+'" onclick="this.select()">'+
-                        '<button class="copy" type="button" data-url="'+url+'">복사</button></div>';
+                        '<button class="copy" type="button" data-url="'+url+'">복사</button>'+
+                        '<button class="edit" type="button" data-k="'+esc(L.k)+'" title="링크 주소는 그대로 두고 연결된 영상만 바꿔요">영상 바꾸기</button></div>'+
+                        '<div class="vledit" id="vle_'+esc(L.k)+'" style="display:'+(vlOpen===L.k?'flex':'none')+'">'+
+                        '<div class="now">지금 연결: <a href="'+esc(L.url)+'" target="_blank">youtu.be/'+esc(L.video)+' ↗</a> · 링크 주소(/v/'+esc(L.k)+')는 그대로예요. 이미 보낸 문자·알림톡 링크도 새 영상으로 열려요. 지난 클릭 수는 그대로 남아요.</div>'+
+                        '<input class="ev" placeholder="새 유튜브 주소 또는 영상ID" value="" style="flex:2;min-width:180px">'+
+                        '<input class="en" placeholder="표시명" value="'+esc(L.name)+'" style="flex:2;min-width:150px">'+
+                        '<input class="el" placeholder="재생목록 ID(선택) PL…" value="'+esc(L.list||'')+'" style="flex:1.2;min-width:130px">'+
+                        '<button class="save" type="button" data-k="'+esc(L.k)+'">저장</button>'+
+                        '<button class="cancel" type="button" data-k="'+esc(L.k)+'">취소</button>'+
+                        '<span class="emsg muted" style="font-size:12px"></span></div>';
                 }).join("");
                 vlCopyBind("#vlList2");
+                vlEditBind();
             }).catch(function(){});
         }
         loadVideoLinks();

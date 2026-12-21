@@ -980,7 +980,7 @@
     <div class="desc">알림톡·문자에 붙인 링크는 우리 서버를 한 번 거쳐 유튜브로 넘어가요. 그래서 <b>몇 명이 눌렀는지</b>가 여기 잡힙니다. 유튜브 스튜디오에는 '외부 → eugenefn.up.railway.app'로만 보여요. <span id="vlAt"></span></div>
     <!-- 링크 만들기 (관리자만) -->
     <div class="panel vl-admin" id="vlAdd" style="display:none;padding:14px 16px;margin-bottom:16px">
-      <div style="font-size:13px;font-weight:600;margin-bottom:8px">➕ 새 영상 링크 만들기 <span style="font-weight:400;color:var(--sub)">영상을 고르거나 URL을 붙여넣고 → 만들기. 만든 키는 바꿀 수 없어요(발송된 링크가 죽음)</span></div>
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px">➕ 새 영상 링크 만들기 <span style="font-weight:400;color:var(--sub)">영상을 고르거나 URL을 붙여넣고 → 만들기. 만든 키는 바꿀 수 없어요(발송된 링크가 죽음) · 연결 영상은 링크를 고른 뒤 '연결 영상 바꾸기'로 바꿀 수 있어요</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <select id="vlAddSel" onchange="vlPickVideo()" style="min-width:240px;max-width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px"><option value="">영상 선택…</option></select>
         <input id="vlAddId" placeholder="또는 영상 URL / ID" style="width:220px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px">
@@ -2778,7 +2778,7 @@
         <div style="margin-top:16px"><div style="font-size:13px;font-weight:600;margin-bottom:4px">📣 알림톡 효과 <span style="font-weight:400;color:var(--sub)">${dayMode?vlDay+" · 링크 클릭(막대)과 영상 조회수 증가(선)를 시간대별로":"위 일별 막대에서 날짜를 누르면 그날 클릭과 조회수 증가를 겹쳐 보여줘요"}</span></div>
           <div id="vlFxNote" class="desc" style="margin:4px 0 6px"></div>
           ${dayMode?`<div style="position:relative;height:240px"><canvas id="vlFxChart"></canvas></div>`:""}</div>
-        <div class="note" style="display:flex;align-items:center;gap:10px">첫 클릭 ${L.first||"-"} · 마지막 클릭 ${L.last||"-"}${ADMIN?`<button onclick="vlToggleLock()" style="margin-left:auto;background:var(--chip);color:var(--text);border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:12px;cursor:pointer">${vlUnlocked?"🔓 잠금 ("+vlLockLeft+"초 뒤 자동)":"🔒 초기화 잠금 해제"}</button>`:""}${ADMIN&&vlUnlocked?`<button onclick="vlReset('${L.k}','${L.name.replace(/'/g,"")}')" style="background:var(--chip);color:#e5484d;border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:12px;cursor:pointer">🗑 이 영상 클릭 기록 초기화</button>`:""}</div>
+        <div class="note" style="display:flex;align-items:center;gap:10px">첫 클릭 ${L.first||"-"} · 마지막 클릭 ${L.last||"-"}${ADMIN?`<button onclick="vlRetarget('${L.k}')" title="링크 주소는 그대로, 연결된 영상만 바꿔요" style="margin-left:auto;background:var(--chip);color:var(--blue);border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:12px;cursor:pointer">✏️ 연결 영상 바꾸기</button>`:""}${ADMIN?`<button onclick="vlToggleLock()" style="background:var(--chip);color:var(--text);border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:12px;cursor:pointer">${vlUnlocked?"🔓 잠금 ("+vlLockLeft+"초 뒤 자동)":"🔒 초기화 잠금 해제"}</button>`:""}${ADMIN&&vlUnlocked?`<button onclick="vlReset('${L.k}','${L.name.replace(/'/g,"")}')" style="background:var(--chip);color:#e5484d;border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:12px;cursor:pointer">🗑 이 영상 클릭 기록 초기화</button>`:""}</div>
       </div>`;
       const days=Object.keys(L.byDate).sort();
       if(!days.length) return;
@@ -2833,6 +2833,19 @@
         const r=await fetch("/api/video-links/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw:ADMIN_PW,key})}).then(r=>r.json());
         if(!r.ok){ alert("❌ "+(r.error||"실패")); return; }
         vlLock(); await loadVideoLinks();
+      }catch(e){ alert("❌ "+e.message); }
+    }
+    // 연결 영상 바꾸기(관리자) — /v/키 는 그대로, 보내는 영상만 교체. 지난 클릭 기록은 그대로 남는다
+    async function vlRetarget(key){
+      const L=(vlData&&vlData.links||[]).find(x=>x.k===key); if(!L) return;
+      const v=prompt(`'${L.name}' 링크(/v/${key})를 어느 영상으로 보낼까요?\n지금: youtu.be/${L.video}\n\n새 유튜브 주소나 영상ID를 붙여넣으세요. 이미 보낸 링크도 새 영상으로 열려요.`,"");
+      if(v==null||!v.trim()) return;
+      const nm=prompt("표시명(그대로 두려면 확인)",L.name); if(nm==null) return;
+      try{
+        const r=await fetch("/api/video-links/update",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw:ADMIN_PW,key,videoId:v.trim(),name:nm.trim()})}).then(r=>r.json());
+        if(!r.ok){ alert("❌ "+(r.error||"실패")); return; }
+        await loadVideoLinks();
+        alert(`✅ /v/${key} 링크가 이제 youtu.be/${r.link.video} 로 열려요`);
       }catch(e){ alert("❌ "+e.message); }
     }
     async function vlSetKind(key,kind){

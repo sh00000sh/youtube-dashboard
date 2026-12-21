@@ -2719,6 +2719,7 @@ app.get("/y/:key", (req, res) => {
 //   - env VIDEO_LINKS="키=영상ID=표시명;키2=영상ID2=표시명2" 로 재배포 없이 추가/변경
 //     키는 소문자·영숫자만(경로에서 lowercase 처리). 영상ID는 대소문자 구분되니 키로 쓰지 말 것.
 //   - 배포한 키는 바꾸지 말 것 — 이미 발송된 알림톡의 링크가 죽는다
+//     (키가 가리키는 영상은 POST /api/video-links/update 로 바꿀 수 있다)
 // ===================================================================
 const VL_TAB = process.env.VIDEO_LINK_TAB || "영상링크로그";
 const VL_CFG_TAB = process.env.VIDEO_LINK_CFG_TAB || "영상링크";   // 링크 목록: 키 · 영상ID · 표시명 · 등록일 · 재생목록ID · 구분(라이브)
@@ -2812,6 +2813,52 @@ app.post("/api/video-links/kind", async (req, res) => {
     }
     L.kind = kind;
     res.json({ ok: true, key, kind });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// 연결 영상 바꾸기 (관리자) — 링크 키(/v/키)는 그대로 두고 보내는 영상만 바꾼다.
+//   이미 발송된 링크도 새 영상으로 간다. 지난 클릭 기록은 클릭 당시 영상ID로 남아 있어 섞이지 않는다.
+//   시트 '영상링크' 행의 B(영상ID)·C(표시명)·E(재생목록ID)를 고친다. 환경변수로만 있던 링크는 같은 키로 시트에 한 줄 추가(시트가 우선).
+app.post("/api/video-links/update", async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!checkPw(b.pw) && !checkVisitsPw(b.pw)) return res.status(401).json({ ok: false, error: "비밀번호가 올바르지 않습니다." });
+    const key = String(b.key || "").toLowerCase().trim();
+    const L = VL_LINKS[key];
+    if (!L) return res.status(404).json({ ok: false, error: "없는 링크입니다." });
+    const vidId = (String(b.videoId || "").trim().match(/(?:v=|youtu\.be\/|\/live\/|\/shorts\/|\/video\/|^)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/) || [])[1];
+    if (!vidId) return res.status(400).json({ ok: false, error: "새 영상의 유튜브 주소나 영상 ID(11자)를 확인하세요." });
+    const nm = String(b.name == null ? L.name : b.name).trim() || L.name;
+    let list = L.list || "";
+    if (b.list !== undefined) {
+      const listRaw = String(b.list || "").trim();
+      list = (listRaw.match(/(?:list=)?((?:PL|UU|OL|RD|LL|FL)[A-Za-z0-9_-]{8,})/) || [])[1] || "";
+      if (listRaw && !list) return res.status(400).json({ ok: false, error: "재생목록 ID를 확인하세요 (PL… 로 시작)" });
+    }
+    const kindCell = L.kind === "live" ? "live" : "일반";
+    if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
+      const sheets = getSheetsClient();
+      await ensureTab(sheets, VL_CFG_TAB, ["링크키", "영상ID", "표시명", "등록일", "재생목록ID", "구분"]);
+      let rows = [];
+      try { rows = (await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:A` })).data.values || []; } catch (_) {}
+      // 같은 키가 여러 줄이면 마지막 줄이 적용되므로 마지막 줄을 고친다
+      let i = -1; rows.forEach((r, n) => { if (String(r[0] || "").toLowerCase().trim() === key) i = n; });
+      if (i >= 0) {
+        await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SHEET_ID, requestBody: { valueInputOption: "RAW", data: [
+          { range: `${VL_CFG_TAB}!B${i + 2}:C${i + 2}`, values: [[vidId, nm]] },
+          { range: `${VL_CFG_TAB}!E${i + 2}`, values: [[list]] },
+        ] } });
+      } else {
+        await sheets.spreadsheets.values.append({
+          spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A:F`, valueInputOption: "RAW",
+          requestBody: { values: [[key, vidId, nm, L.created || "", list, kindCell]] },
+        });
+      }
+    }
+    const prev = L.video;
+    if (!vlAdd(key, vidId, nm, L.created || "", list, kindCell)) return res.status(400).json({ ok: false, error: "값이 올바르지 않습니다." });
+    console.log(`video-link retarget: ${key} ${prev} -> ${vidId}`);
+    res.json({ ok: true, link: VL_LINKS[key], prev });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
