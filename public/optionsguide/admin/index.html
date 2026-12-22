@@ -74,6 +74,15 @@
         .linkrow .copy.ok { background:#22a06b; color:#fff; border-color:#22a06b; }
         .linkrow .edit { padding:7px 11px; border:1px solid #d7dae0; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; color:#3182f6; }
         .linkrow .edit:hover { background:#eef4ff; }
+        .linkrow .del { padding:7px 11px; border:1px solid #f3c4c4; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; color:#e5484d; }
+        .linkrow .del:hover { background:#fff1f1; }
+        .linkrow .del:disabled { opacity:.5; cursor:default; }
+        .vltoggle { display:flex; align-items:center; gap:8px; width:100%; margin-top:6px; padding:10px 12px; border:1px solid #e5e7eb; background:#fafbfc; border-radius:10px; font-size:13px; font-weight:600; color:#374151; cursor:pointer; font-family:inherit; text-align:left; }
+        .vltoggle:hover { background:#f3f4f6; }
+        .vltoggle .arr { display:inline-block; transition:transform .15s; color:#6b7280; font-size:11px; }
+        .vltoggle.open .arr { transform:rotate(90deg); }
+        .vltoggle .cnt { font-weight:400; color:#6b7280; font-size:12px; }
+        #vlList2 { margin-top:6px; }
         .vledit { display:flex; gap:6px; flex-wrap:wrap; align-items:center; padding:8px 10px 10px; margin:-2px 0 4px; background:#f7f9fc; border:1px solid #e5e9f0; border-radius:10px; }
         .vledit input { padding:7px 9px; border:1px solid #e5e7eb; border-radius:8px; font-size:12.5px; font-family:inherit; background:#fff; }
         .vledit button { padding:7px 12px; border-radius:8px; font-size:12px; cursor:pointer; font-family:inherit; border:1px solid #d7dae0; background:#fff; }
@@ -168,7 +177,8 @@
                 <button class="go" id="vlAdd" type="button">만들기</button>
             </div>
             <div class="muted" id="vlMsg" style="font-size:12px;margin:6px 0 4px"></div>
-            <div id="vlList2"></div>
+            <button class="vltoggle" id="vlToggle" type="button" aria-expanded="false"><span class="arr">▶</span> 만든 링크 보기 <span class="cnt" id="vlCnt"></span></button>
+            <div id="vlList2" style="display:none"></div>
         </div>
 
         <div id="result" style="display:none">
@@ -483,11 +493,44 @@
                 };
             });
         }
+        function vlDelBind(){
+            document.querySelectorAll("#vlList2 .del").forEach(function(btn){
+                btn.onclick = function(){
+                    var k = btn.dataset.k, msg = document.getElementById("vlMsg");
+                    var pw = document.getElementById("pw").value;
+                    if(!pw){ msg.textContent = "❌ 위에 관리자 비밀번호를 먼저 입력하세요."; return; }
+                    if(!confirm("'" + btn.dataset.n + "' 링크를 목록에서 지울까요?\n\n이미 보낸 알림톡·문자의 링크(/v/" + k + ")는 계속 열려요.")) return;
+                    btn.disabled = true; msg.textContent = "지우는 중…";
+                    fetch("/api/video-links/delete", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ pw: pw, key: k }) })
+                        .then(function(r){ return r.json(); })
+                        .then(function(j){
+                            if(!j.ok){ btn.disabled = false; msg.textContent = "❌ " + (j.error || "실패"); return; }
+                            msg.textContent = "🗑 '" + btn.dataset.n + "' 링크를 지웠어요.";
+                            if(vlOpen === k) vlOpen = "";
+                            loadVideoLinks(true);
+                        })
+                        .catch(function(e){ btn.disabled = false; msg.textContent = "❌ " + e.message; });
+                };
+            });
+        }
+        // 만든 링크 목록은 화살표를 눌러야 펼쳐진다(펼침 상태는 이 브라우저에 기억)
+        (function(){
+            var t = document.getElementById("vlToggle"), box = document.getElementById("vlList2");
+            function set(open){
+                box.style.display = open ? "" : "none";
+                t.classList.toggle("open", open); t.setAttribute("aria-expanded", open ? "true" : "false");
+                try{ localStorage.setItem("vl_open", open ? "1" : "0"); }catch(e){}
+            }
+            var saved = false; try{ saved = localStorage.getItem("vl_open") === "1"; }catch(e){}
+            set(saved);
+            t.onclick = function(){ set(box.style.display === "none"); };
+        })();
         function loadVideoLinks(force){
             if(vlOpen && !force) return;
             fetch("/api/video-links").then(function(r){ return r.json(); }).then(function(j){
                 if(!j || !j.ok) return;
                 var el = document.getElementById("vlList2");
+                document.getElementById("vlCnt").textContent = j.links.length ? "· " + j.links.length + "개" : "";
                 if(!j.links.length){ el.innerHTML = '<div class="muted" style="font-size:12.5px;padding:6px 0">아직 만든 영상 링크가 없어요.</div>'; return; }
                 el.innerHTML = j.links.map(function(L){
                     var url = location.origin + L.link;
@@ -497,7 +540,8 @@
                         (L.list ? ' <span class="plist">· 재생목록으로 이어짐</span>' : '')+'</span>'+stat+
                         '<input class="lurl" readonly value="'+url+'" onclick="this.select()">'+
                         '<button class="copy" type="button" data-url="'+url+'">복사</button>'+
-                        '<button class="edit" type="button" data-k="'+esc(L.k)+'" title="링크 주소는 그대로 두고 연결된 영상만 바꿔요">영상 바꾸기</button></div>'+
+                        '<button class="edit" type="button" data-k="'+esc(L.k)+'" title="링크 주소는 그대로 두고 연결된 영상만 바꿔요">영상 바꾸기</button>'+
+                        '<button class="del" type="button" data-k="'+esc(L.k)+'" data-n="'+esc(L.name)+'" title="목록에서 지워요. 이미 보낸 링크는 계속 열려요">삭제</button></div>'+
                         '<div class="vledit" id="vle_'+esc(L.k)+'" style="display:'+(vlOpen===L.k?'flex':'none')+'">'+
                         '<div class="now">지금 연결: <a href="'+esc(L.url)+'" target="_blank">youtu.be/'+esc(L.video)+' ↗</a> · 링크 주소(/v/'+esc(L.k)+')는 그대로예요. 이미 보낸 문자·알림톡 링크도 새 영상으로 열려요. 지난 클릭 수는 그대로 남아요.</div>'+
                         '<input class="ev" placeholder="새 유튜브 주소 또는 영상ID" value="" style="flex:2;min-width:180px">'+
@@ -509,6 +553,7 @@
                 }).join("");
                 vlCopyBind("#vlList2");
                 vlEditBind();
+                vlDelBind();
             }).catch(function(){});
         }
         loadVideoLinks();

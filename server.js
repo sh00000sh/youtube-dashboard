@@ -2722,7 +2722,8 @@ app.get("/y/:key", (req, res) => {
 //     (키가 가리키는 영상은 POST /api/video-links/update 로 바꿀 수 있다)
 // ===================================================================
 const VL_TAB = process.env.VIDEO_LINK_TAB || "영상링크로그";
-const VL_CFG_TAB = process.env.VIDEO_LINK_CFG_TAB || "영상링크";   // 링크 목록: 키 · 영상ID · 표시명 · 등록일 · 재생목록ID · 구분(라이브)
+const VL_CFG_TAB = process.env.VIDEO_LINK_CFG_TAB || "영상링크";   // 링크 목록: 키 · 영상ID · 표시명 · 등록일 · 재생목록ID · 구분(라이브) · 삭제
+const VL_CFG_HEAD = ["링크키", "영상ID", "표시명", "등록일", "재생목록ID", "구분", "삭제"];
 const VL_DEFAULT = "osl1=jdV7XdTCytA=Options Story 1편";
 // 링크 목록 = env(기본) + 시트 '영상링크' 탭(대시보드에서 추가한 것). 시트가 우선.
 const VL_LINKS = {};
@@ -2730,7 +2731,9 @@ const VL_LINKS = {};
 //  (youtu.be 단축 주소는 list 파라미터를 무시하는 앱이 있어 전체 주소를 쓴다)
 //  kind: "live" = 시황 라이브 링크(대시보드 '라이브 링크' 탭에서 날짜별로 따로 집계).
 //        구분 칸이 비어 있는 옛 행은 표시명에 '라이브'가 있으면 라이브로 본다.
-function vlAdd(k, vidId, name, created, list, kind) {
+//  deleted: 관리자 페이지에서 지운 링크(시트 G열 "삭제"). 목록·집계에서는 빠지지만 /v/키 주소는 계속 열린다
+//           (이미 보낸 알림톡·문자 링크가 죽지 않게). 같은 키는 다시 쓸 수 없다.
+function vlAdd(k, vidId, name, created, list, kind, deleted) {
   k = String(k || "").toLowerCase().trim(); vidId = String(vidId || "").trim();
   list = String(list || "").trim();
   if (!k || !vidId || !/^[a-z0-9_-]{2,30}$/.test(k) || !/^[A-Za-z0-9_-]{11}$/.test(vidId)) return false;
@@ -2740,6 +2743,7 @@ function vlAdd(k, vidId, name, created, list, kind) {
     url: list ? `https://www.youtube.com/watch?v=${vidId}&list=${list}` : `https://youtu.be/${vidId}`,
     created: created || "",
     kind: String(kind || "").trim() === "live" || (!String(kind || "").trim() && /라이브/.test(name || "")) ? "live" : "",
+    deleted: !!deleted,
   };
   return true;
 }
@@ -2751,12 +2755,12 @@ async function loadVideoLinkCfg() {
   if (!GOOGLE_SERVICE_ACCOUNT || !SHEET_ID) return;
   try {
     const sheets = getSheetsClient();
-    const r = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:F` });
-    for (const row of r.data.values || []) vlAdd(row[0], row[1], row[2], row[3] || "", row[4] || "", row[5] || "");
+    const r = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:G` });
+    for (const row of r.data.values || []) vlAdd(row[0], row[1], row[2], row[3] || "", row[4] || "", row[5] || "", String(row[6] || "").trim() === "삭제");
   } catch (_) { /* 탭 없음 = env만 사용 */ }
 }
 loadVideoLinkCfg().catch(() => {});
-const vlKeys = () => Object.keys(VL_LINKS).sort((a, b) => (VL_LINKS[b].created || "") < (VL_LINKS[a].created || "") ? -1 : 1);   // 최근 등록이 위
+const vlKeys = () => Object.keys(VL_LINKS).filter((k) => !VL_LINKS[k].deleted).sort((a, b) => (VL_LINKS[b].created || "") < (VL_LINKS[a].created || "") ? -1 : 1);   // 최근 등록이 위
 let vlBuffer = [];   // {ts, key, video, vid, ref}
 
 // 링크 추가 (관리자) — 대시보드 '알림톡 링크' 탭에서. 키를 비우면 자동 생성
@@ -2783,7 +2787,7 @@ app.post("/api/video-links", async (req, res) => {
     // 시트에 먼저 쓰고(재시작해도 남게), 성공하면 메모리에 반영
     if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
       const sheets = getSheetsClient();
-      await ensureTab(sheets, VL_CFG_TAB, ["링크키", "영상ID", "표시명", "등록일", "재생목록ID", "구분"]);
+      await ensureTab(sheets, VL_CFG_TAB, VL_CFG_HEAD);
       await sheets.spreadsheets.values.append({
         spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A:F`, valueInputOption: "RAW",
         requestBody: { values: [[key, vidId[0], nm, created, list, kind || "일반"]] },
@@ -2838,7 +2842,7 @@ app.post("/api/video-links/update", async (req, res) => {
     const kindCell = L.kind === "live" ? "live" : "일반";
     if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
       const sheets = getSheetsClient();
-      await ensureTab(sheets, VL_CFG_TAB, ["링크키", "영상ID", "표시명", "등록일", "재생목록ID", "구분"]);
+      await ensureTab(sheets, VL_CFG_TAB, VL_CFG_HEAD);
       let rows = [];
       try { rows = (await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A2:A` })).data.values || []; } catch (_) {}
       // 같은 키가 여러 줄이면 마지막 줄이 적용되므로 마지막 줄을 고친다
@@ -2856,9 +2860,48 @@ app.post("/api/video-links/update", async (req, res) => {
       }
     }
     const prev = L.video;
-    if (!vlAdd(key, vidId, nm, L.created || "", list, kindCell)) return res.status(400).json({ ok: false, error: "값이 올바르지 않습니다." });
+    if (!vlAdd(key, vidId, nm, L.created || "", list, kindCell, L.deleted)) return res.status(400).json({ ok: false, error: "값이 올바르지 않습니다." });
     console.log(`video-link retarget: ${key} ${prev} -> ${vidId}`);
     res.json({ ok: true, link: VL_LINKS[key], prev });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// 링크 삭제 (관리자) — optionsguide 관리자 페이지의 '삭제' 버튼에서만 쓴다.
+//   시트 '영상링크' 행 G열에 "삭제"를 적어 목록·집계에서 뺀다(행과 클릭 기록은 남김).
+//   /v/키 주소는 계속 연결 영상으로 보낸다 — 이미 보낸 알림톡·문자 링크가 죽지 않게.
+//   환경변수로만 있던 링크는 같은 키로 시트에 한 줄 추가해 지운다(시트가 우선).
+app.post("/api/video-links/delete", async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!checkPw(b.pw) && !checkVisitsPw(b.pw)) return res.status(401).json({ ok: false, error: "비밀번호가 올바르지 않습니다." });
+    const key = String(b.key || "").toLowerCase().trim();
+    const L = VL_LINKS[key];
+    if (!L || L.deleted) return res.status(404).json({ ok: false, error: "없는 링크입니다." });
+    const kindCell = L.kind === "live" ? "live" : "일반";
+    if (GOOGLE_SERVICE_ACCOUNT && SHEET_ID) {
+      const sheets = getSheetsClient();
+      await ensureTab(sheets, VL_CFG_TAB, VL_CFG_HEAD);
+      let rows = [];
+      try { rows = (await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A1:G` })).data.values || []; } catch (_) {}
+      if (!String((rows[0] || [])[6] || "").trim()) {
+        await sheets.spreadsheets.values.update({ spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!G1`, valueInputOption: "RAW", requestBody: { values: [["삭제"]] } });
+      }
+      // 같은 키가 여러 줄이면 모두 표시(마지막 줄이 적용되므로 하나만 고치면 다시 살아날 수 있음)
+      const idx = [];
+      rows.forEach((r, n) => { if (n > 0 && String(r[0] || "").toLowerCase().trim() === key) idx.push(n + 1); });
+      if (idx.length) {
+        await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SHEET_ID, requestBody: { valueInputOption: "RAW",
+          data: idx.map((rn) => ({ range: `${VL_CFG_TAB}!G${rn}`, values: [["삭제"]] })) } });
+      } else {
+        await sheets.spreadsheets.values.append({
+          spreadsheetId: SHEET_ID, range: `${VL_CFG_TAB}!A:G`, valueInputOption: "RAW",
+          requestBody: { values: [[key, L.video, L.name, L.created || "", L.list || "", kindCell, "삭제"]] },
+        });
+      }
+    }
+    L.deleted = true;
+    console.log(`video-link deleted: ${key} (${L.video})`);
+    res.json({ ok: true, key });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
