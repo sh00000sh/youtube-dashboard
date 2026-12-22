@@ -74,10 +74,15 @@
         .linkrow .copy.ok { background:#22a06b; color:#fff; border-color:#22a06b; }
         .linkrow .edit { padding:7px 11px; border:1px solid #d7dae0; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; color:#3182f6; }
         .linkrow .edit:hover { background:#eef4ff; }
-        .linkrow .del { padding:7px 11px; border:1px solid #f3c4c4; background:#fff; border-radius:8px; font-size:12px; cursor:pointer; flex-shrink:0; font-family:inherit; color:#e5484d; }
-        .linkrow .del:hover { background:#fff1f1; }
-        .linkrow .del:disabled { opacity:.5; cursor:default; }
-        .vltoggle { display:flex; align-items:center; gap:8px; width:100%; margin-top:6px; padding:10px 12px; border:1px solid #e5e7eb; background:#fafbfc; border-radius:10px; font-size:13px; font-weight:600; color:#374151; cursor:pointer; font-family:inherit; text-align:left; }
+        .linkrow .delx { display:none; width:30px; height:30px; padding:0; border:1px solid #f3c4c4; background:#fff; border-radius:50%; font-size:15px; line-height:1; cursor:pointer; flex-shrink:0; font-family:inherit; color:#e5484d; }
+        .linkrow .delx:hover { background:#e5484d; color:#fff; border-color:#e5484d; }
+        .linkrow .delx:disabled { opacity:.5; cursor:default; }
+        #vlList2.delmode .delx { display:inline-block; }
+        .vlbar { display:flex; gap:8px; align-items:stretch; margin-top:6px; }
+        .vldelmode { padding:0 14px; border:1px solid #f3c4c4; background:#fff; border-radius:10px; font-size:13px; font-weight:600; color:#e5484d; cursor:pointer; font-family:inherit; flex-shrink:0; }
+        .vldelmode:hover { background:#fff1f1; }
+        .vldelmode.on { background:#e5484d; color:#fff; border-color:#e5484d; }
+        .vltoggle { display:flex; align-items:center; gap:8px; flex:1; padding:10px 12px; border:1px solid #e5e7eb; background:#fafbfc; border-radius:10px; font-size:13px; font-weight:600; color:#374151; cursor:pointer; font-family:inherit; text-align:left; }
         .vltoggle:hover { background:#f3f4f6; }
         .vltoggle .arr { display:inline-block; transition:transform .15s; color:#6b7280; font-size:11px; }
         .vltoggle.open .arr { transform:rotate(90deg); }
@@ -177,7 +182,10 @@
                 <button class="go" id="vlAdd" type="button">만들기</button>
             </div>
             <div class="muted" id="vlMsg" style="font-size:12px;margin:6px 0 4px"></div>
-            <button class="vltoggle" id="vlToggle" type="button" aria-expanded="false"><span class="arr">▶</span> 만든 링크 보기 <span class="cnt" id="vlCnt"></span></button>
+            <div class="vlbar">
+                <button class="vltoggle" id="vlToggle" type="button" aria-expanded="false"><span class="arr">▶</span> 만든 링크 보기 <span class="cnt" id="vlCnt"></span></button>
+                <button class="vldelmode" id="vlDelMode" type="button" title="누르면 링크마다 끝에 X가 나와요">삭제</button>
+            </div>
             <div id="vlList2" style="display:none"></div>
         </div>
 
@@ -494,7 +502,7 @@
             });
         }
         function vlDelBind(){
-            document.querySelectorAll("#vlList2 .del").forEach(function(btn){
+            document.querySelectorAll("#vlList2 .delx").forEach(function(btn){
                 btn.onclick = function(){
                     var k = btn.dataset.k, msg = document.getElementById("vlMsg");
                     var pw = document.getElementById("pw").value;
@@ -524,6 +532,15 @@
             var saved = false; try{ saved = localStorage.getItem("vl_open") === "1"; }catch(e){}
             set(saved);
             t.onclick = function(){ set(box.style.display === "none"); };
+            // 삭제 버튼 하나: 누르면 삭제 모드(링크마다 끝에 ✕), 다시 누르면 끝
+            var d = document.getElementById("vlDelMode");
+            d.onclick = function(){
+                var on = !box.classList.contains("delmode");
+                box.classList.toggle("delmode", on);
+                d.classList.toggle("on", on);
+                d.textContent = on ? "삭제 끝내기" : "삭제";
+                if(on) set(true);
+            };
         })();
         function loadVideoLinks(force){
             if(vlOpen && !force) return;
@@ -541,7 +558,7 @@
                         '<input class="lurl" readonly value="'+url+'" onclick="this.select()">'+
                         '<button class="copy" type="button" data-url="'+url+'">복사</button>'+
                         '<button class="edit" type="button" data-k="'+esc(L.k)+'" title="링크 주소는 그대로 두고 연결된 영상만 바꿔요">영상 바꾸기</button>'+
-                        '<button class="del" type="button" data-k="'+esc(L.k)+'" data-n="'+esc(L.name)+'" title="목록에서 지워요. 이미 보낸 링크는 계속 열려요">삭제</button></div>'+
+                        '<button class="delx" type="button" data-k="'+esc(L.k)+'" data-n="'+esc(L.name)+'" title="이 링크 삭제 (이미 보낸 링크는 계속 열려요)">✕</button></div>'+
                         '<div class="vledit" id="vle_'+esc(L.k)+'" style="display:'+(vlOpen===L.k?'flex':'none')+'">'+
                         '<div class="now">지금 연결: <a href="'+esc(L.url)+'" target="_blank">youtu.be/'+esc(L.video)+' ↗</a> · 링크 주소(/v/'+esc(L.k)+')는 그대로예요. 이미 보낸 문자·알림톡 링크도 새 영상으로 열려요. 지난 클릭 수는 그대로 남아요.</div>'+
                         '<input class="ev" placeholder="새 유튜브 주소 또는 영상ID" value="" style="flex:2;min-width:180px">'+
