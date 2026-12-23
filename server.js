@@ -1883,6 +1883,8 @@ require("./issues")({ app, getSheetsClient, ensureTab, SHEET_ID });
 require("./ig")({ app, getSheetsClient, ensureTab, SHEET_ID,
   // 직접 입력 저장 권한: 캘린더와 같은 방식(처음 한 번 비밀번호 → 30일 쿠키)
   canWrite: (req, res, pw) => { if (pw) { if (!checkPw(pw)) return false; calTokSet(req, res); return true; } return calTokOk(req); } });
+// 🪑 셋이서 회의실 중계 (room.js) — 클로드·메타 뮤즈가 같이 의논하는 회의실. 여기서 문제가 나도 대시보드는 그대로 켜진다
+try { require("./room")({ app, checkPw }); } catch (e) { console.log("회의실 중계 꺼짐:", e.message); }
 
 // 🤝 다른 클로드 작업(영상 기획·제목·대본)이 읽어 가는 요약 — 사람이 읽을 수 있는 텍스트
 //   10/26 사용자: "코워크 프로젝트가 대시보드 분석 결과를 보고 앞으로 만드는 영상에 반영하면 좋겠다"
