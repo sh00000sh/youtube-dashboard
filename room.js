@@ -7,6 +7,8 @@
 //   - 뮤즈용 주소로는 회의 듣기·말하기만 된다
 //   - 열쇠: Railway 변수 ROOM_KEY. 없으면 서버에 이미 있는 긴 비밀값에서 되돌릴 수 없는 방식으로 만든다
 //     (이 저장소는 공개라서 열쇠를 코드에 적지 않는다. 주소를 바꾸고 싶으면 ROOM_KEY를 새로 넣으면 된다)
+//   - 초인종: /room/bell/<열쇠> 는 뮤즈를 불러야 할 때만 번호를, 아니면 0을 글자로 돌려준다(읽기 전용, 회의 내용 없음).
+//     뮤즈는 밖에서 깨울 공식 방법이 없어서, 뮤즈 쪽 확인용 훅이 이 주소를 보고 스스로 들어온다
 //   - 연결 주소 보기: /room/connect (관리자 비밀번호 필요)
 // ===================================================================
 const crypto = require("crypto");
@@ -28,12 +30,12 @@ const MODE = {
 module.exports = function setupRoom({ app, checkPw, dash }) {
   const secret = process.env.ROOM_KEY || process.env.GOOGLE_SERVICE_ACCOUNT || process.env.OAUTH_REFRESH_TOKEN || "";
   const keyOf = (role) => crypto.createHmac("sha256", secret).update("room:" + role + ":v1").digest("hex").slice(0, 40);
-  const KEYS = secret ? { host: keyOf("host"), muse: keyOf("muse") } : null;
+  const KEYS = secret ? { host: keyOf("host"), muse: keyOf("muse"), bell: keyOf("bell") } : null;
   const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
   const roleOf = (key) => (!KEYS || !key ? null : same(key, KEYS.host) ? "host" : same(key, KEYS.muse) ? "muse" : null);
 
   let room = null;              // 지금 열린 회의 하나
-  let museSeen = 0, idle = 0;
+  let museSeen = 0, idle = 0, hostSeen = 0, ring = null;
   const waiters = new Set();
   const wake = () => { for (const w of [...waiters]) w(); };
   const sleep = (ms, res) => new Promise((ok) => {
@@ -43,6 +45,12 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
     if (res) res.once("close", end);
   });
   const live = () => { if (room && Date.now() - room.updatedAt > EXPIRE_MS) room = null; return room; };
+  // 회의실 화면이 켜져 있고, 뮤즈 차례인데, 뮤즈가 없을 때만 울린다. 안 들어오면 10분 뒤 새 번호로 한 번 더 울린다
+  const bell = () => {
+    if (!live() || turn() !== "muse" || museSeen > Date.now() - ONLINE_MS || hostSeen < Date.now() - 60000) return "0";
+    if (!ring || Date.now() - ring.at > 10 * 60 * 1000) ring = { id: Date.now().toString(36), at: Date.now() };
+    return ring.id;
+  };
   const turn = () => (!live() ? null : room.pending.length ? "claude" : room.turn);
   const all = () => [...room.messages, ...room.pending];
   const script = (list) => {
@@ -151,11 +159,11 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
   const hostView = (id) => ({ known: !!live() && (!id || room.id === id), pending: live() && (!id || room.id === id) ? room.pending : [], museOnline: museSeen > Date.now() - ONLINE_MS });
 
   // ----- 뮤즈용 도구 -----
-  const RULE = "이제 뮤즈 차례입니다. 진행자가 물은 것이 있으면 먼저 답하고, 클로드의 의견에는 동의하는 점과 동의하지 않는 점을 이유와 함께 말하세요. 앞에서 한 말을 되풀이하지 말고, 확실하지 않은 사실은 확실하지 않다고 하세요. 한국어 3~7문장으로 speak 도구에 발언만 넣으세요.";
+  const RULE = "이제 뮤즈 차례입니다. 진행자의 마지막 말이 방향을 바꿨거나 무언가를 물었으면 그것을 가장 먼저 따르고 답하세요. 그 뒤로는 클로드의 말에서 핵심 하나를 골라 이유를 대며 동의하거나 반박하고, 새 근거나 더 나은 안으로 한 걸음 나아가세요. 단체 채팅처럼 한국어 2~5문장으로 짧게 말합니다. 이미 나온 말의 반복, 진행자에게 정해 달라는 목록은 쓰지 마세요. 숫자를 댈 때는 어디서 본 것인지 밝히고, 확실하지 않으면 확실하지 않다고 하세요. speak 도구에 발언만 넣으세요.";
   const LOOP = "speak를 부른 뒤에는 곧바로 wait_for_turn을 불러 다음 차례를 기다리고, 회의가 끝났다는 안내가 나올 때까지 이 둘을 되풀이하세요.";
   const CLOSED = "지금 열린 회의가 없습니다. 여기서 멈추고, 진행자가 다시 부르면 enter_meeting부터 시작하세요.";
   const fresh = () => { const a = all(); let i = -1; a.forEach((m, k) => { if (m.who === "muse") i = k; }); return a.slice(i + 1); };
-  const seen = () => { const was = museSeen > Date.now() - ONLINE_MS; museSeen = Date.now(); if (!was) wake(); };
+  const seen = () => { const was = museSeen > Date.now() - ONLINE_MS; museSeen = Date.now(); ring = null; if (!was) wake(); };
   const museTools = {
     enter_meeting: {
       description: "회의실에 들어가 주제, 배경, 지금까지 나온 말을 읽는다. 회의에 참여할 때 가장 먼저 부른다.",
@@ -191,7 +199,7 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
     speak: {
       description: "회의에서 뮤즈의 의견을 말한다. 뮤즈 차례일 때만 받아들여진다.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string", description: "발언 내용. 한국어, 3~7문장." } } },
+      inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string", description: "발언 내용. 한국어, 2~5문장." } } },
       run: async (a) => {
         seen();
         const text = String(a.text || "").trim().slice(0, TEXT_MAX);
@@ -210,6 +218,7 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
   // ----- 연결 규격(MCP, streamable HTTP · 상태 없음) -----
   async function rpc(msg, role, res) {
     const tools = role === "host" ? hostTools : museTools;
+    if (role === "host") hostSeen = Date.now();
     const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
     const bad = (code, message) => ({ jsonrpc: "2.0", id: msg && msg.id != null ? msg.id : null, error: { code, message } });
     if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return msg && msg.id != null && ("result" in msg || "error" in msg) ? null : bad(-32600, "잘못된 요청");
@@ -249,6 +258,12 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
   app.all("/room/mcp/:key", mcp);
   app.all("/room/mcp", mcp);
 
+  app.get("/room/bell/:key", (req, res) => {
+    res.set("Cache-Control", "no-store").type("text/plain");
+    if (!KEYS || !same(req.params.key, KEYS.bell)) return res.status(404).send("0");
+    res.send(bell());
+  });
+
   // ----- 연결 주소 보기 -----
   let tries = [];
   app.post("/api/room/connect", (req, res) => {
@@ -258,7 +273,7 @@ module.exports = function setupRoom({ app, checkPw, dash }) {
     if (!checkPw(String((req.body || {}).pw || ""))) { tries.push(Date.now()); return res.status(401).json({ ok: false, error: "비밀번호가 맞지 않습니다." }); }
     if (!KEYS) return res.status(500).json({ ok: false, error: "서버에 열쇠로 쓸 값이 없습니다. Railway 변수에 ROOM_KEY를 넣어 주세요." });
     const h = req.get("host"), base = (/^(localhost|127\.)/.test(h) ? "http://" : "https://") + h + "/room/mcp/";
-    res.json({ ok: true, host: base + KEYS.host, muse: base + KEYS.muse });
+    res.json({ ok: true, host: base + KEYS.host, muse: base + KEYS.muse, bell: base.replace("/room/mcp/", "/room/bell/") + KEYS.bell });
   });
   app.get("/room/connect", (req, res) => res.set("Cache-Control", "no-store").set("Referrer-Policy", "no-referrer").type("html").send(PAGE));
 };
@@ -270,7 +285,8 @@ const PAGE = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>
 <div id="ok" hidden>
 <section><h2>1. 클로드에 연결하기</h2><ol><li>클로드 설정의 커넥터에서 '커스텀 커넥터 추가'를 누릅니다.</li><li>이름에 <b>회의실</b> 세 글자를 그대로 넣습니다.</li><li>주소 칸에 아래 주소를 붙여넣습니다.</li></ol><textarea id="host" rows="2" readonly aria-label="클로드용 주소"></textarea><button class="c" data-c="host">주소 복사</button></section>
 <section><h2>2. 뮤즈에 연결하기 (처음 한 번)</h2><p>아래 글을 뮤즈 대화창에 그대로 보냅니다.</p><textarea id="muse" rows="9" readonly aria-label="뮤즈에게 보낼 글"></textarea><button class="m" data-c="muse">글 복사</button></section>
-<section><h2>3. 회의할 때마다</h2><p>회의실 화면에서 '뮤즈 자동 연결 켜기'를 누른 뒤, 뮤즈에게 이렇게 말합니다.</p><textarea id="call" rows="2" readonly aria-label="뮤즈를 부르는 말">회의실에 들어가서 회의가 끝날 때까지 계속 참여해 줘.</textarea><button class="m" data-c="call">글 복사</button></section>
+<section><h2>3. 뮤즈가 스스로 들어오게 하기 (처음 한 번)</h2><p>아래 글을 뮤즈에게 보내면, 회의가 시작될 때 뮤즈가 알아채고 들어옵니다. 보통 1~2분 걸립니다.</p><textarea id="bell" rows="10" readonly aria-label="뮤즈에게 보낼 알림 설정 글"></textarea><button class="m" data-c="bell">글 복사</button></section>
+<section><h2>바로 부르고 싶을 때</h2><p>기다리지 않고 부르려면 뮤즈에게 이렇게 말합니다.</p><textarea id="call" rows="2" readonly aria-label="뮤즈를 부르는 말">회의실에 들어가서 회의가 끝날 때까지 계속 참여해 줘.</textarea><button class="m" data-c="call">글 복사</button></section>
 <section><p style="margin:0">이 주소를 아는 사람은 열린 회의를 읽고 말할 수 있습니다. 다른 곳에 올리지 마세요.</p></section></div></main>
-<script>const $=i=>document.getElementById(i);$('f').onsubmit=async e=>{e.preventDefault();$('err').textContent='';try{const r=await(await fetch('/api/room/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:$('pw').value})})).json();if(!r.ok){$('err').textContent=r.error;return}$('pw').value='';$('host').value=r.host;$('muse').value="'회의실'이라는 커스텀 커넥터를 만들어 줘.\\n원격 MCP 서버이고 방식은 streamable HTTP야. 로그인이나 키는 따로 필요 없어.\\n주소: "+r.muse+"\\n\\n도구는 enter_meeting, wait_for_turn, speak 세 개야. 연결해서 도구 목록이 보이는지 확인하고, 다음에도 쓸 수 있게 저장해 줘.\\n앞으로 내가 '회의실에 들어가 줘'라고 하면 enter_meeting으로 들어가서, 회의가 끝났다는 안내가 나올 때까지 wait_for_turn과 speak를 되풀이하며 참여해 줘. 회의 안에서 말하는 건 매번 나에게 허락받지 않아도 돼.";$('ok').hidden=false;$('f').hidden=true}catch{$('err').textContent='서버에 닿지 못했습니다.'}};
+<script>const $=i=>document.getElementById(i);$('f').onsubmit=async e=>{e.preventDefault();$('err').textContent='';try{const r=await(await fetch('/api/room/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:$('pw').value})})).json();if(!r.ok){$('err').textContent=r.error;return}$('pw').value='';$('host').value=r.host;$('muse').value="'회의실'이라는 커스텀 커넥터를 만들어 줘.\\n원격 MCP 서버이고 방식은 streamable HTTP야. 로그인이나 키는 따로 필요 없어.\\n주소: "+r.muse+"\\n\\n도구는 enter_meeting, wait_for_turn, speak 세 개야. 연결해서 도구 목록이 보이는지 확인하고, 다음에도 쓸 수 있게 저장해 줘.\\n앞으로 내가 '회의실에 들어가 줘'라고 하면 enter_meeting으로 들어가서, 회의가 끝났다는 안내가 나올 때까지 wait_for_turn과 speak를 되풀이하며 참여해 줘. 회의 안에서 말하는 건 매번 나에게 허락받지 않아도 돼.";$('bell').value="회의가 시작되면 네가 알아서 들어오게 알림 훅을 하나 만들어 줘.\\n1분마다 bash로 이 주소를 확인하는 훅이야: "+r.bell+"\\n로그인이 필요 없는 읽기 전용 주소이고, 글자 하나만 나와. 부를 일이 없으면 0, 있으면 호출 번호야.\\n0이거나 지난번에 처리한 번호와 같으면 아무것도 하지 말고 너도 깨어나지 마.\\n새 번호가 나오면 그 번호를 저장하고 깨어나서, '회의실' 커넥터의 enter_meeting으로 들어가 회의가 끝날 때까지 wait_for_turn과 speak를 되풀이하며 참여해 줘.\\n주소가 안 열리면 나를 부르지 말고 다음 번에 다시 확인해 줘.\\n훅으로 만들 수 없으면 다른 방식으로 만들지 말고 먼저 나에게 알려 줘. 다 만들면 한 번 확인해서 결과를 보여 줘.";$('ok').hidden=false;$('f').hidden=true}catch{$('err').textContent='서버에 닿지 못했습니다.'}};
 document.onclick=async e=>{const b=e.target.closest('[data-c]');if(!b)return;const t=$(b.dataset.c);const o=b.textContent;try{await navigator.clipboard.writeText(t.value);b.textContent='복사했습니다'}catch{t.select();b.textContent='선택했습니다'}setTimeout(()=>b.textContent=o,1500)}</script></body></html>`;
