@@ -898,6 +898,22 @@ app.get("/api/actions", async (req, res) => {
   }
 });
 
+async function addActionRow(sheets, { date, videoId, kind, note }) {
+  await ensureTabExists(sheets, ACTION_TAB);
+  // 헤더가 없으면 먼저 넣어준다
+  const head = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A1:D1` });
+  if (!head.data.values || !head.data.values.length) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A1:D1`, valueInputOption: "RAW",
+      requestBody: { values: [["날짜", "영상ID", "구분", "내용"]] },
+    });
+  }
+  await sheets.spreadsheets.values.append({
+    spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A:D`,
+    valueInputOption: "RAW", insertDataOption: "INSERT_ROWS",
+    requestBody: { values: [[normDate(date), videoId || "", kind, note || ""]] },
+  });
+}
 // 조치이력 추가 (관리자) — 맨 아래에 한 줄 append
 app.post("/api/actions", async (req, res) => {
   try {
@@ -905,20 +921,7 @@ app.post("/api/actions", async (req, res) => {
     if (!checkPw(pw)) return res.status(401).json({ ok: false, error: "비밀번호가 올바르지 않습니다." });
     if (!date || !kind) return res.status(400).json({ ok: false, error: "날짜와 구분은 필수입니다." });
     const sheets = getSheetsClient();
-    await ensureTabExists(sheets, ACTION_TAB);
-    // 헤더가 없으면 먼저 넣어준다
-    const head = await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A1:D1` });
-    if (!head.data.values || !head.data.values.length) {
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A1:D1`, valueInputOption: "RAW",
-        requestBody: { values: [["날짜", "영상ID", "구분", "내용"]] },
-      });
-    }
-    await sheets.spreadsheets.values.append({
-      spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A:D`,
-      valueInputOption: "RAW", insertDataOption: "INSERT_ROWS",
-      requestBody: { values: [[normDate(date), videoId || "", kind, note || ""]] },
-    });
+    await addActionRow(sheets, { date, videoId, kind, note });
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -998,6 +1001,43 @@ app.get("/api/calendar", async (req, res) => {
   }
 });
 
+// 저장된 줄 읽기 — 비어 있으면 탭·헤더·시드를 먼저 만든다
+async function calRows(sheets) {
+  let rows = await calRead(sheets);
+  if (!rows || !rows.filter((x) => x.id).length) {
+    // 처음 저장 — 탭을 만들고 헤더와 시드를 먼저 써 넣는다
+    await ensureTabExists(sheets, CAL_TAB);
+    const seed = calSeed();
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A1`, valueInputOption: "RAW",
+      requestBody: { values: [CAL_COLS, ...seed.map(calRow)] },
+    });
+    rows = seed.map((x) => calObj(calRow(x)));
+  }
+  return rows;
+}
+// 한 항목 쓰기 — 같은 id가 있으면 그 줄을 고치고, 없으면 맨 아래에 넣는다
+async function calPut(sheets, rows, item) {
+  const idx = rows.findIndex((x) => x.id === item.id);
+  const row = calRow({ ...item, updated: new Date().toISOString() });
+  if (idx >= 0) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${idx + 2}:M${idx + 2}`, valueInputOption: "RAW",
+      requestBody: { values: [row] },
+    });
+  } else {
+    // 11/5: values.append가 표를 잘못 잡아 N열 오른쪽에 붙여 새 항목이 화면에 안 보이던 문제(인스타 10/26과 같은 증상)
+    //  → 마지막으로 A열(id)이 찬 줄 다음에 직접 쓴다. 시트 줄 수가 모자라면 먼저 늘린다.
+    let last = 1; rows.forEach((x, i) => { if (x.id) last = i + 2; });
+    const next = last + 1;
+    await calEnsureRows(sheets, next);
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${next}:M${next}`, valueInputOption: "RAW",
+      requestBody: { values: [row] },
+    });
+  }
+}
+
 // 저장·삭제 — body: { op: "upsert"|"delete", item, pw? }
 // 10/26 사용자: 캘린더는 '수정 모드' 없이 바로 고친다.
 // → 이 브라우저에서 비밀번호를 한 번 맞히면 30일짜리 서명 쿠키(cal_tok)를 주고, 그동안은 비밀번호 없이 저장된다.
@@ -1036,40 +1076,14 @@ app.post("/api/calendar", async (req, res) => {
     for (const k of CAL_COLS) if (item[k] != null && String(item[k]).length > 2000) return res.status(400).json({ ok: false, error: "내용이 너무 깁니다." });
     if (!GOOGLE_SERVICE_ACCOUNT || !SHEET_ID) return res.status(500).json({ ok: false, error: "시트 연결 정보가 없습니다." });
     const sheets = getSheetsClient();
-    let rows = await calRead(sheets);
-    if (!rows || !rows.filter((x) => x.id).length) {
-      // 처음 저장 — 탭을 만들고 헤더와 시드를 먼저 써 넣는다
-      await ensureTabExists(sheets, CAL_TAB);
-      const seed = calSeed();
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A1`, valueInputOption: "RAW",
-        requestBody: { values: [CAL_COLS, ...seed.map(calRow)] },
-      });
-      rows = seed.map((x) => calObj(calRow(x)));
-    }
+    const rows = await calRows(sheets);
     if (op === "repair") return res.json(await calRepair(sheets));
     const idx = rows.findIndex((x) => x.id === item.id);
     if (op === "delete") {
       if (idx >= 0) await sheets.spreadsheets.values.clear({ spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${idx + 2}:M${idx + 2}` });
       return res.json({ ok: true });
     }
-    const row = calRow({ ...item, updated: new Date().toISOString() });
-    if (idx >= 0) {
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${idx + 2}:M${idx + 2}`, valueInputOption: "RAW",
-        requestBody: { values: [row] },
-      });
-    } else {
-      // 11/5: values.append가 표를 잘못 잡아 N열 오른쪽에 붙여 새 항목이 화면에 안 보이던 문제(인스타 10/26과 같은 증상)
-      //  → 마지막으로 A열(id)이 찬 줄 다음에 직접 쓴다. 시트 줄 수가 모자라면 먼저 늘린다.
-      let last = 1; rows.forEach((x, i) => { if (x.id) last = i + 2; });
-      const next = last + 1;
-      await calEnsureRows(sheets, next);
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${next}:M${next}`, valueInputOption: "RAW",
-        requestBody: { values: [row] },
-      });
-    }
+    await calPut(sheets, rows, item);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -1884,34 +1898,81 @@ require("./ig")({ app, getSheetsClient, ensureTab, SHEET_ID,
   // 직접 입력 저장 권한: 캘린더와 같은 방식(처음 한 번 비밀번호 → 30일 쿠키)
   canWrite: (req, res, pw) => { if (pw) { if (!checkPw(pw)) return false; calTokSet(req, res); return true; } return calTokOk(req); } });
 // 🪑 셋이서 회의실 중계 (room.js) — 클로드·메타 뮤즈가 같이 의논하는 회의실. 여기서 문제가 나도 대시보드는 그대로 켜진다
-try { require("./room")({ app, checkPw }); } catch (e) { console.log("회의실 중계 꺼짐:", e.message); }
+//   12/23 사용자: 회의에서 정한 것을 대시보드에 바로 반영 → 회의실 화면이 캘린더·조치이력에 '추가'할 수 있다.
+//   추가만 되고 기존 항목은 고치거나 지우지 못한다. 되돌리기는 회의실이 넣은 것만. 뮤즈용 주소로는 이 기능을 쓸 수 없다
+let dashQueue = Promise.resolve();
+const dashTurn = (fn) => { const p = dashQueue.then(fn); dashQueue = p.catch(() => {}); return p; };   // 시트 쓰기는 한 번에 하나씩
+const actionRows = async (sheets) => (await sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${ACTION_TAB}!A2:D` })).data.values || [];
+const sameAction = (r, x) => !!(r[0] || "").trim() && normDate(r[0]) === x.date && (r[1] || "").trim() === x.videoId && (r[2] || "").trim() === x.kind && (r[3] || "").trim() === x.note;
+const dash = {
+  read: async () => {
+    const out = { today: kstDate(Date.now()), brief: "", calendar: [], videos: [] };
+    try { const b = await getBench(false); out.brief = briefText(b); out.videos = b.recent.slice(0, 30).map((v) => ({ id: v.id, date: v.kdate, title: v.title.split("#")[0].trim().slice(0, 80) })); } catch (_) {}
+    const from = kstDate(Date.now() - 3 * 86400000), to = kstDate(Date.now() + 30 * 86400000);
+    out.calendar = ((await calRead(getSheetsClient())) || []).filter((x) => x.id && x.kind !== "ytmeta" && x.date >= from && x.date <= to && x.status !== "보관")
+      .sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)).slice(0, 80)
+      .map((x) => ({ date: x.date, time: x.time, who: x.kind === "event" ? "일정" : x.account, format: x.format, title: x.title.slice(0, 100), status: x.status }));
+    return out;
+  },
+  add: (x) => dashTurn(async () => {
+    const sheets = getSheetsClient();
+    if (x.type === "action") {
+      if ((await actionRows(sheets)).some((r) => sameAction(r, x))) return "already";
+      await addActionRow(sheets, x); benchCache.at = 0; return "added";
+    }
+    const rows = await calRead(sheets);   // 읽기에 실패했을 때 시드로 덮어쓰지 않도록 calRows를 쓰지 않는다
+    if (!rows || !rows.some((r) => r.id)) throw new Error("캘린더를 읽지 못해 넣지 않았습니다. 잠시 뒤에 다시 해 주세요.");
+    if (rows.some((r) => r.id === x.id)) return "already";
+    await calPut(sheets, rows, { id: x.id, kind: x.type, account: x.account, format: x.format, date: x.date, time: x.time, title: x.title, status: x.status, topic: x.topic, memo: x.memo, color: "", title_type: "" });
+    return "added";
+  }),
+  undo: (x) => dashTurn(async () => {
+    const sheets = getSheetsClient();
+    if (x.type === "action") {
+      const rows = await actionRows(sheets); let i = -1; rows.forEach((r, k) => { if (sameAction(r, x)) i = k; });
+      if (i < 0) return "gone";
+      const meta = await sheets.spreadsheets.get({ spreadsheetId: SHEET_ID, fields: "sheets.properties" });
+      const prop = (meta.data.sheets || []).map((t) => t.properties).find((t) => t.title === ACTION_TAB);
+      await sheets.spreadsheets.batchUpdate({ spreadsheetId: SHEET_ID, requestBody: { requests: [{ deleteDimension: { range: { sheetId: prop.sheetId, dimension: "ROWS", startIndex: i + 1, endIndex: i + 2 } } }] } });
+      benchCache.at = 0; return "removed";
+    }
+    const i = ((await calRead(sheets)) || []).findIndex((r) => r.id === x.id);
+    if (i < 0) return "gone";
+    await sheets.spreadsheets.values.clear({ spreadsheetId: SHEET_ID, range: `${CAL_TAB}!A${i + 2}:M${i + 2}` });
+    return "removed";
+  }),
+};
+try { require("./room")({ app, checkPw, dash }); } catch (e) { console.log("회의실 중계 꺼짐:", e.message); }
 
 // 🤝 다른 클로드 작업(영상 기획·제목·대본)이 읽어 가는 요약 — 사람이 읽을 수 있는 텍스트
 //   10/26 사용자: "코워크 프로젝트가 대시보드 분석 결과를 보고 앞으로 만드는 영상에 반영하면 좋겠다"
+function briefText(b) {
+  const L = [];
+  L.push(`# 유진투자선물 유튜브 채널 — 우리 채널 기준 요약 (${kstDate(Date.now())})`, "");
+  L.push("판정 기준은 유명 채널이 아니라 '우리 영상들의 중간값'이다. 시리즈마다 기준이 다르다.", "");
+  L.push("## 시리즈별 기준값 (업로드 24시간 조회수 중간값 / 보통 범위 · 다 자란 조회수 중간값)");
+  b.groups.forEach((g) => L.push(`- ${g.name} (${g.n}편): 24시간 ${g.v24 ? `${g.v24.med}회 (${g.v24.p25}~${g.v24.p75})` : "-"} · 다 자란 ${g.views ? g.views.med + "회" : "-"}`));
+  L.push("", "## 흐름 경보");
+  (b.alerts || []).length ? b.alerts.forEach((a) => { L.push(`- ${a.title} — ${a.detail}`); (a.diffs || []).forEach((d) => L.push(`  - ${d}`)); }) : L.push("- 없음");
+  L.push("", "## 바꾼 것의 효과 (조치 전후, 24시간 조회수 중간값)");
+  (b.actionEffects || []).length ? b.actionEffects.forEach((e) => L.push(e.thin ? `- ${e.date} ${e.kind} (${e.target}): ${e.note} — 판단 보류: ${e.reason}`
+    : e.perVideo ? `- ${e.date} ${e.kind} (${e.target}): ${e.note} — 바꾸기 전 ${e.W}시간 +${e.before}회 → 바꾼 뒤 ${e.W}시간 +${e.after}회 (${e.own}배, 다른 영상 보통 ${e.typ ?? "-"}배 → ${e.change}%)`
+    : `- ${e.date} ${e.kind} (${e.target}, ${e.metric}${e.until ? `, 다음 조치 ${e.until} 전까지` : ""}): ${e.note} — 전 ${e.preN}편 ${e.preMed}회 → 후 ${e.postN}편 ${e.postMed}회 (${e.change}%), 직후 3편 ${e.first3Med}회 → 구간 마지막 ${e.lastN}편 ${e.lastMed}회 · 바꾼 뒤 제목 형태 ${e.postHooks}`)) : L.push("- 없음");
+  L.push("", "## 데이터가 말하는 차이");
+  b.findings.forEach((x) => L.push(`- ${x.hi}이 ${x.lo}보다 ${x.ratio}배 (${x.ctx}: ${x.hiMed} vs ${x.loMed}, ${x.nHi}편·${x.nLo}편)`));
+  L.push("", "## 이번 주 해볼 것");
+  b.tryNext.forEach((t, i) => L.push(`${i + 1}. ${t.what} — 근거: ${t.why} — 판단: ${t.measure}`));
+  L.push("", "## 최근 2주 영상 (업로드 · 시리즈 · 제목 형태 · 24시간 조회수 · 우리 기준 위치)");
+  b.recent.forEach((v) => L.push(`- ${v.kdate} ${v.hour}시 · ${v.series} · ${v.hook} · ${v.v24 ?? (v.pace ? v.pace.h + "시간째 " + v.pace.v : "-")}회 · ${v.grade24 || (v.pace && v.pace.grade) || "-"} · "${v.title.split("#")[0].trim()}"`));
+  L.push("", "## 운영 원칙 (운영자 결정)", "- 롱폼은 교육 영상이라 오프닝·훅은 바꾸지 않는다.", "- 수익률·배수·수익금액 숫자는 제목·썸네일·카피에 쓰지 않는다(준법).",
+    "- 제목 형태 분류: '?·~까'=질문형, '왜·이유'=이유형, '~는데·~지만·~에도'=반전형, 나머지=뉴스 요약형.");
+  if (aiCache.text) L.push("", `## 최근 AI 리포트 (${aiCache.date})`, aiCache.text);
+  return L.join("\n");
+}
 app.get("/api/brief", async (req, res) => {
   try {
     const b = await getBench(false);
-    const L = [];
-    L.push(`# 유진투자선물 유튜브 채널 — 우리 채널 기준 요약 (${kstDate(Date.now())})`, "");
-    L.push("판정 기준은 유명 채널이 아니라 '우리 영상들의 중간값'이다. 시리즈마다 기준이 다르다.", "");
-    L.push("## 시리즈별 기준값 (업로드 24시간 조회수 중간값 / 보통 범위 · 다 자란 조회수 중간값)");
-    b.groups.forEach((g) => L.push(`- ${g.name} (${g.n}편): 24시간 ${g.v24 ? `${g.v24.med}회 (${g.v24.p25}~${g.v24.p75})` : "-"} · 다 자란 ${g.views ? g.views.med + "회" : "-"}`));
-    L.push("", "## 흐름 경보");
-    (b.alerts || []).length ? b.alerts.forEach((a) => { L.push(`- ${a.title} — ${a.detail}`); (a.diffs || []).forEach((d) => L.push(`  - ${d}`)); }) : L.push("- 없음");
-    L.push("", "## 바꾼 것의 효과 (조치 전후, 24시간 조회수 중간값)");
-    (b.actionEffects || []).length ? b.actionEffects.forEach((e) => L.push(e.thin ? `- ${e.date} ${e.kind} (${e.target}): ${e.note} — 판단 보류: ${e.reason}`
-      : e.perVideo ? `- ${e.date} ${e.kind} (${e.target}): ${e.note} — 바꾸기 전 ${e.W}시간 +${e.before}회 → 바꾼 뒤 ${e.W}시간 +${e.after}회 (${e.own}배, 다른 영상 보통 ${e.typ ?? "-"}배 → ${e.change}%)`
-      : `- ${e.date} ${e.kind} (${e.target}, ${e.metric}${e.until ? `, 다음 조치 ${e.until} 전까지` : ""}): ${e.note} — 전 ${e.preN}편 ${e.preMed}회 → 후 ${e.postN}편 ${e.postMed}회 (${e.change}%), 직후 3편 ${e.first3Med}회 → 구간 마지막 ${e.lastN}편 ${e.lastMed}회 · 바꾼 뒤 제목 형태 ${e.postHooks}`)) : L.push("- 없음");
-    L.push("", "## 데이터가 말하는 차이");
-    b.findings.forEach((x) => L.push(`- ${x.hi}이 ${x.lo}보다 ${x.ratio}배 (${x.ctx}: ${x.hiMed} vs ${x.loMed}, ${x.nHi}편·${x.nLo}편)`));
-    L.push("", "## 이번 주 해볼 것");
-    b.tryNext.forEach((t, i) => L.push(`${i + 1}. ${t.what} — 근거: ${t.why} — 판단: ${t.measure}`));
-    L.push("", "## 최근 2주 영상 (업로드 · 시리즈 · 제목 형태 · 24시간 조회수 · 우리 기준 위치)");
-    b.recent.forEach((v) => L.push(`- ${v.kdate} ${v.hour}시 · ${v.series} · ${v.hook} · ${v.v24 ?? (v.pace ? v.pace.h + "시간째 " + v.pace.v : "-")}회 · ${v.grade24 || (v.pace && v.pace.grade) || "-"} · "${v.title.split("#")[0].trim()}"`));
-    L.push("", "## 운영 원칙 (운영자 결정)", "- 롱폼은 교육 영상이라 오프닝·훅은 바꾸지 않는다.", "- 수익률·배수·수익금액 숫자는 제목·썸네일·카피에 쓰지 않는다(준법).",
-      "- 제목 형태 분류: '?·~까'=질문형, '왜·이유'=이유형, '~는데·~지만·~에도'=반전형, 나머지=뉴스 요약형.");
-    if (aiCache.text) L.push("", `## 최근 AI 리포트 (${aiCache.date})`, aiCache.text);
-    res.type("text/plain; charset=utf-8").send(L.join("\n"));
+    res.type("text/plain; charset=utf-8").send(briefText(b));
   } catch (e) { res.status(500).type("text/plain").send("오류: " + e.message); }
 });
 

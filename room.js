@@ -3,7 +3,8 @@
 //   회의실 화면(클로드 아티팩트)과 메타 뮤즈 사이에서 말을 옮겨 주는 우편함.
 //   - 뮤즈용 주소와 화면용 주소가 따로 있고, 뮤즈용 주소로는 '뮤즈'로만 말할 수 있다
 //   - 회의 내용은 메모리에만 둔다(시트·DB 저장 없음). 서버가 재시작되면 화면이 다시 올린다
-//   - 대시보드의 다른 기능·시트·유튜브 권한에는 전혀 손대지 않는다
+//   - 화면용 주소로만 대시보드를 읽고, 캘린더·조치이력에 '추가'할 수 있다(고치기·지우기 없음, 되돌리기는 회의실이 넣은 것만)
+//   - 뮤즈용 주소로는 회의 듣기·말하기만 된다
 //   - 열쇠: Railway 변수 ROOM_KEY. 없으면 서버에 이미 있는 긴 비밀값에서 되돌릴 수 없는 방식으로 만든다
 //     (이 저장소는 공개라서 열쇠를 코드에 적지 않는다. 주소를 바꾸고 싶으면 ROOM_KEY를 새로 넣으면 된다)
 //   - 연결 주소 보기: /room/connect (관리자 비밀번호 필요)
@@ -24,7 +25,7 @@ const MODE = {
   review: "초안 다듬기. 뮤즈는 초안의 약한 곳을 구체적으로 짚고 왜 문제인지, 어떻게 고칠지 말합니다.",
 };
 
-module.exports = function setupRoom({ app, checkPw }) {
+module.exports = function setupRoom({ app, checkPw, dash }) {
   const secret = process.env.ROOM_KEY || process.env.GOOGLE_SERVICE_ACCOUNT || process.env.OAUTH_REFRESH_TOKEN || "";
   const keyOf = (role) => crypto.createHmac("sha256", secret).update("room:" + role + ":v1").digest("hex").slice(0, 40);
   const KEYS = secret ? { host: keyOf("host"), muse: keyOf("muse") } : null;
@@ -96,6 +97,57 @@ module.exports = function setupRoom({ app, checkPw }) {
       run: async (a) => { if (room && (!a.id || room.id === a.id)) room = null; wake(); return { ok: true }; },
     },
   };
+  // ----- 대시보드 읽기·반영 (화면용 주소만) -----
+  const ACCT = { "미주옵": ["캐러셀", "릴스"], "회사": ["캐러셀", "릴스"], "유튜브": ["영상", "쇼츠"] }, EVENTS = ["회의", "마감", "촬영", "휴무", "기타"];
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(d + "T00:00:00Z").toISOString().slice(0, 10) === d;
+  const check = (x) => {
+    const t = (v, n) => String(v == null ? "" : v).trim().slice(0, n), y = { id: t(x && x.id, 60), type: t(x && x.type, 10), date: t(x && x.date, 10) };
+    if (!/^room_[a-z0-9]{6,50}$/.test(y.id)) throw new Error("항목 번호가 올바르지 않습니다.");
+    let good = false; try { good = isDate(y.date); } catch (_) {}
+    if (!good) throw new Error("날짜를 정해 주세요.");
+    if (y.type === "action") {
+      Object.assign(y, { videoId: t(x.videoId, 20), kind: t(x.kind, 40), note: t(x.note, 500) });
+      if (!y.kind || !y.note) throw new Error("구분과 내용을 적어 주세요.");
+      if (y.videoId && !/^[\w-]{11}$/.test(y.videoId)) throw new Error("영상 ID가 올바르지 않습니다.");
+      return y;
+    }
+    Object.assign(y, { account: t(x.account, 10), format: t(x.format, 10), time: t(x.time, 5), title: t(x.title, 200), status: t(x.status, 10), topic: t(x.topic, 300), memo: t(x.memo, 1000) });
+    if (!y.title) throw new Error("제목을 적어 주세요.");
+    if (y.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(y.time)) throw new Error("시간은 09:30처럼 적어 주세요.");
+    if (y.type === "post") {
+      if (!ACCT[y.account] || !ACCT[y.account].includes(y.format)) throw new Error("계정과 형식이 맞지 않습니다.");
+      if (!["업로드 예정", "아이디어", "보류"].includes(y.status)) y.status = "업로드 예정";
+    } else if (y.type === "event") { y.account = ""; y.status = ""; if (!EVENTS.includes(y.format)) y.format = "기타"; }
+    else throw new Error("종류가 올바르지 않습니다.");
+    return y;
+  };
+  const each = async (a, fn) => {
+    if (!Array.isArray(a.items) || !a.items.length || a.items.length > 20) throw new Error("항목은 1~20개까지입니다.");
+    const results = [];
+    for (const x of a.items) {
+      const id = String((x && x.id) || "");
+      try { results.push({ id, ok: true, state: await fn(check(x)) }); } catch (e) { console.log("회의실 반영 실패:", e.message); results.push({ id, ok: false, error: /[가-힣]/.test(e.message) ? e.message : "시트에 반영하지 못했습니다. 잠시 뒤에 다시 해 주세요." }); }
+    }
+    return { results };
+  };
+  const ITEMS = { type: "object", required: ["items"], properties: { items: { type: "array", maxItems: 20, items: { type: "object", required: ["id", "type", "date"], properties: {
+    id: { type: "string", description: "room_로 시작하는 고유 번호. 같은 번호는 두 번 들어가지 않는다" }, type: { type: "string", enum: ["post", "event", "action"], description: "post=콘텐츠 캘린더 게시물, event=캘린더 일정, action=조치이력" },
+    date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 또는 빈칸" }, account: { type: "string", enum: ["미주옵", "회사", "유튜브", ""] }, format: { type: "string" },
+    title: { type: "string" }, status: { type: "string" }, topic: { type: "string" }, memo: { type: "string" }, videoId: { type: "string" }, kind: { type: "string" }, note: { type: "string" } } } } } };
+  if (dash) Object.assign(hostTools, {
+    dash_read: {
+      description: "대시보드의 우리 채널 성과 요약, 최근 영상 목록, 앞으로 30일 캘린더를 읽는다.",
+      annotations: { readOnlyHint: true, openWorldHint: false }, inputSchema: { type: "object", properties: {} }, run: () => dash.read(),
+    },
+    dash_add: {
+      description: "회의에서 정한 것을 대시보드의 콘텐츠 캘린더나 조치이력에 새로 넣는다. 기존 항목은 바꾸지 않는다.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, inputSchema: ITEMS, run: (a) => each(a, dash.add),
+    },
+    dash_undo: {
+      description: "회의실이 대시보드에 넣은 항목을 다시 뺀다.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, inputSchema: ITEMS, run: (a) => each(a, dash.undo),
+    },
+  });
   const hostView = (id) => ({ known: !!live() && (!id || room.id === id), pending: live() && (!id || room.id === id) ? room.pending : [], museOnline: museSeen > Date.now() - ONLINE_MS });
 
   // ----- 뮤즈용 도구 -----
